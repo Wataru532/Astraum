@@ -16,6 +16,11 @@ void setDetailRange(float k);
 // physically based shading (off: the standard look). Returns false when its shaders are not available
 bool setPhysicalShading(bool on);
 bool physicalShading();
+// Beta: realistic embedded PBR craft textures (12 materials x Albedo / Normal / ORM), Earthshine IBL & exterior
+// hardware details. quality 0: 1024 px, 1: 2048 px. Returns false when texture resources fail to load
+bool setCraftTextures(bool on, int quality);
+bool craftTexturesActive();
+size_t craftTextureBytes();
 // realistic shadows (physically based mode): shadow maps from the sun with soft penumbrae as wide as the sun's
 // disc makes them (contact-hardening, PCSS). quality 0: 2048 px, 1: 4096 px. Returns false when not available
 bool setShadows(bool on, int quality);

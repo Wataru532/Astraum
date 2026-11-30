@@ -1,8 +1,8 @@
 # Astraum プログラム仕様書
 
-- 対象バージョン: 1.2.1（`src/shared/brand.hpp` の `APP_VERSION`）
+- 対象バージョン: 1.3.0-beta.1（`src/shared/brand.hpp` の `APP_VERSION`）
 - 旧名称: StellarForge（名称変更前の開発版。ファイルとデータはそのまま引き継げます）
-- 作成日: 2026-11-19（最終更新: 2026-11-28）
+- 作成日: 2026-11-19（最終更新: 2026-12-01）
 - 対象: `src/` 以下のソースコード、`tools/` のスクリプト、ビルド設定、埋め込みリソース
 
 ---
@@ -171,7 +171,8 @@ cmake --build build
 | 301–312 | 効果音 WAV 12 種 | `infrastructure/audio.cpp` |
 | 321–323 | BGM 3 曲 | `audio.cpp` |
 | 401 | `THIRD_PARTY_NOTICES.txt`（クレジットとライセンス文） | `presentation/menu.cpp` の `creditsModal` |
-| VERSIONINFO | 製品名 Astraum、バージョン 1.2.1 | エクスプローラーのプロパティ |
+| 501–536 | 機体 PBR テクスチャ 12 マテリアル × Albedo / Normal / ORM（2048 px JPEG） | `presentation/render.cpp`（高精細機体テクスチャ ベータ機能） |
+| VERSIONINFO | 製品名 Astraum、バージョン 1.3.0-beta.1 | エクスプローラーのプロパティ |
 
 リソースは `winshell::resource(id, data, size)` でメモリ上のポインターとして取り出します。
 
@@ -317,7 +318,7 @@ CAD 用の自由形状機体のモデルと解析です。
 | `factory.cpp` | 915 | 工場画面（部品ブラウザ、組み立て、性能表示、発射地点の切り替え、打ち上げ） |
 | `cad.cpp` | 1900 | CAD 設計画面。ローバーや航空機の展開先は、地球と基地のある天体だけを選べる |
 | `flight.cpp` | 3870 | 飛行画面、マップ画面、HUD。暗視モードは飛行画面とマップの両方で使えます。ナビゲーションパネルは地上で打ち上げウィンドウ（方位、ウィンドウまでワープ、SAS 上昇誘導）を表示します。リアルな影がオンのときは、発射台・基地・機体の描画（`drawScene`）をまず太陽から見たシャドウマップへ、次に画面へ描きます。ミッション支援パネル（目標の天体があるとき。ウィンドウまでワープ、SAS 上昇誘導、SAS 噴射、噴射までワープ）。基地関連として、基地の描画、基地名ラベル、「基地を建設」ボタン、建設ダイアログ、基地一覧（発射地点の選択、名前の変更、放棄）を含む |
-| `render.hpp/.cpp` | 188 / 5260 | 3D 描画（天体シェーダー、物理ベース大気、星空、天の川、機体、発射台）。物理ベースシェーディングの詳細設定「リアルな影」（`setShadows`、`beginShadowPass` / `endShadowPass`、`shadowReceive`）：太陽方向の正射影シャドウマップ（2048 / 4096 px）と PCSS（遮蔽物までの距離と太陽の視直径から半影の幅を求める）。地表と機体の両方が影を受けます。テクスチャを使う材質（3D プリントのレゴリス、布地、作物、六角形の舗装）を追加 |
+| `render.hpp/.cpp` | 193 / 5500 | 3D 描画（天体シェーダー、物理ベース大気、星空、天の川、機体、発射台）。物理ベースシェーディングの詳細設定「リアルな影」（`setShadows`、`beginShadowPass` / `endShadowPass`、`shadowReceive`）：太陽方向の正射影シャドウマップ（2048 / 4096 px）と PCSS（遮蔽物までの距離と太陽の視直径から半影の幅を求める）。地表と機体の両方が影を受けます。高精細機体テクスチャ ベータ機能（`setCraftTextures`、`craftTexturesActive`、`craftTextureBytes`）：埋め込みリソース（501–536）の 12 マテリアル PBR マップ（Albedo / Normal / ORM、1024 / 2048 px 切替）、宇宙アースシャイン IBL と ACES Filmic トーンマッピング、ロケットの外部ケーブルレースウェイ・縦ストリンガー・エンジンターボポンプ＆高圧配管・太陽電池アルミ枠を描画。テクスチャを使う基地材質（3D プリントのレゴリス、布地、作物、六角形の舗装）も含む |
 | `render_base.inc` | 805 | 基地の建物の 3D モデルと生成テクスチャ（`render.cpp` に取り込まれる。6.4 参照） |
 | `ui.hpp/.cpp` | 121 / 1355 | 即時モード UI（ボタン、入力欄、スクロール、ツールチップ、ベクターアイコン。基地アイコン `Icon::Base`）。`text`（翻訳あり）と `textRaw`（翻訳なし）。拡大率は DPI × GUI のサイズ（`setUserScale`）で、レイアウトの最小サイズ（100 % 以下は 1280×740、拡大時は 1100×680）に収まるよう制限 |
 | `nav.hpp/.cpp` | 61 / 406 | Fusion 360 風の視点操作（`OrbitCam`、ViewCube） |
@@ -348,6 +349,7 @@ Astraum.exe --autotest <出力フォルダ> --<テスト名> [オプション]
 | `--rdvtest` | 自動上昇で軌道に乗せた 1 機目（スロットルを上げたまま）と、発射台から打ち上げた 2 機目：2 機目の上昇とワープ（×10〜×1 億）の間、1 機目の軌道が変わらないこと。燃料切れでスロットルの上がった機体が ×1,000 万で世界の時刻に遅れないこと |
 | `--launchwintest` | 種子島から傾斜角 51.6° / 30.4° / 0° の目標への打ち上げウィンドウ（時刻、方位、それより近い通過がないこと）、ウィンドウまでワープして SAS 上昇誘導で軌道へ（目標との軌道面の差 0.6° 未満、ウィンドウ外では従来どおり）、マップでの暗視モード |
 | `--shadowtest` | リアルな影：発射台・月面のローバー・軌道上の 2 機を影あり / なしで撮影し、影が画面に現れること、暗視モードと併用できること、1 フレームの時間 |
+| `--crafttextest` | 高精細機体テクスチャ（ベータ）：埋め込みリソース 36 枚の 1024 / 2048 px 読み込み、発射台ロケット・軌道上ステーションでの描画変化、無効化時の GPU テクスチャ解放と再読み込み |
 | `--rdvsweep` | ナビゲート先の状態（SAS 7 種 × RCS × 点火とスロットル）× 自機の操作（なし／RCS 並進／エンジン噴射）× ワープ：ナビゲート先の軌道が変わらないこと（84 通り） |
 | `--savecheck <ファイル>` | （調査用）セーブを読み込み、全機体の軌道と状態を記録してから、×1〜×100 万で時間を進め、軌道が変わった機体を報告します |
 | `--uitest` | UI 全般 |
@@ -450,7 +452,7 @@ bmod <種類> <東 m> <北 m> <向き rad> <kW> <外観>
 
 読み込み時には、すべての値の範囲と数値の有限性を確認します（基地は最大 64、モジュールは基地ごとに最大 160）。
 
-**`prefs.txt` のキー**：`version`、`lang`、`textsize`、`uisize`、`reversezoom`、`sfxpct`、`music`、`musicpct`、`terrainq`、`detailrange`、`pbr`、`autosave`、`fpslimit`、`showfps`、`adaptive`、`belts`、`fullscreen`、`tutorials2`
+**`prefs.txt` のキー**：`version`、`lang`、`textsize`、`uisize`、`reversezoom`、`sfxpct`、`music`、`musicpct`、`terrainq`、`detailrange`、`pbr`、`shadows`、`shadowq`、`crafttex`、`crafttexq`、`autosave`、`fpslimit`、`showfps`、`adaptive`、`belts`、`fullscreen`、`tutorials2`
 
 スクリーンショットは `ピクチャ\Astraum\` に保存されます。
 

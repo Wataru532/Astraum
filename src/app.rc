@@ -55,9 +55,47 @@
 215 RCDATA "../assets/maps/mars_color_hi.pak"
 216 RCDATA "../assets/maps/mars_height_hi.pak"
 
+// realistic craft PBR texture sets (Beta, assets/craft/SOURCES.txt; 12 materials x Albedo / Normal / ORM)
+501 RCDATA "../assets/craft/paint_albedo.jpg"
+502 RCDATA "../assets/craft/paint_normal.jpg"
+503 RCDATA "../assets/craft/paint_orm.jpg"
+504 RCDATA "../assets/craft/metal_albedo.jpg"
+505 RCDATA "../assets/craft/metal_normal.jpg"
+506 RCDATA "../assets/craft/metal_orm.jpg"
+507 RCDATA "../assets/craft/foam_albedo.jpg"
+508 RCDATA "../assets/craft/foam_normal.jpg"
+509 RCDATA "../assets/craft/foam_orm.jpg"
+510 RCDATA "../assets/craft/carbon_albedo.jpg"
+511 RCDATA "../assets/craft/carbon_normal.jpg"
+512 RCDATA "../assets/craft/carbon_orm.jpg"
+513 RCDATA "../assets/craft/nozzle_albedo.jpg"
+514 RCDATA "../assets/craft/nozzle_normal.jpg"
+515 RCDATA "../assets/craft/nozzle_orm.jpg"
+516 RCDATA "../assets/craft/solar_albedo.jpg"
+517 RCDATA "../assets/craft/solar_normal.jpg"
+518 RCDATA "../assets/craft/solar_orm.jpg"
+519 RCDATA "../assets/craft/foil_albedo.jpg"
+520 RCDATA "../assets/craft/foil_normal.jpg"
+521 RCDATA "../assets/craft/foil_orm.jpg"
+522 RCDATA "../assets/craft/ablator_albedo.jpg"
+523 RCDATA "../assets/craft/ablator_normal.jpg"
+524 RCDATA "../assets/craft/ablator_orm.jpg"
+525 RCDATA "../assets/craft/steel_albedo.jpg"
+526 RCDATA "../assets/craft/steel_normal.jpg"
+527 RCDATA "../assets/craft/steel_orm.jpg"
+528 RCDATA "../assets/craft/concrete_albedo.jpg"
+529 RCDATA "../assets/craft/concrete_normal.jpg"
+530 RCDATA "../assets/craft/concrete_orm.jpg"
+531 RCDATA "../assets/craft/tiles_albedo.jpg"
+532 RCDATA "../assets/craft/tiles_normal.jpg"
+533 RCDATA "../assets/craft/tiles_orm.jpg"
+534 RCDATA "../assets/craft/silver_foil_albedo.jpg"
+535 RCDATA "../assets/craft/silver_foil_normal.jpg"
+536 RCDATA "../assets/craft/silver_foil_orm.jpg"
+
 1 VERSIONINFO
-FILEVERSION 1,2,1,0
-PRODUCTVERSION 1,2,1,0
+FILEVERSION 1,3,0,0
+PRODUCTVERSION 1,3,0,0
 FILEOS 0x40004
 FILETYPE 0x1
 BEGIN
@@ -66,11 +104,11 @@ BEGIN
         BLOCK "040904B0"
         BEGIN
             VALUE "FileDescription", "Astraum - space exploration simulator"
-            VALUE "FileVersion", "1.2.1"
+            VALUE "FileVersion", "1.3.0-beta.1"
             VALUE "InternalName", "Astraum"
             VALUE "OriginalFilename", "Astraum.exe"
             VALUE "ProductName", "Astraum"
-            VALUE "ProductVersion", "1.2.1"
+            VALUE "ProductVersion", "1.3.0-beta.1"
         END
     END
     BLOCK "VarFileInfo"

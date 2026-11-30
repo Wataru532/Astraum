@@ -262,6 +262,7 @@ int main(int argc, char** argv) {
     gfx::setDetailRange(app.detailRange / 100.0f);
     if (app.physicalShading) app.physicalShading = gfx::setPhysicalShading(true);
     gfx::setShadows(app.realShadows, app.shadowQuality);
+    if (app.craftTextures) app.craftTextures = gfx::setCraftTextures(true, app.craftTexQuality);
     ui::setClickHook([] { sfx::play(sfx::Ev::Click); });
     gpumon::start();
     Settings def;

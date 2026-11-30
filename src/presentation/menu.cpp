@@ -506,6 +506,24 @@ void settingsModal(App& app) {
                 }
             }
         }
+        // Beta: realistic PBR craft textures, Earthshine IBL and exterior hardware detail
+        y += 12;
+        bool ct = app.craftTextures;
+        if (toggle({rx, y, colW, 32}, "Realistic craft textures (Beta)", ct)) {
+            app.craftTextures = gfx::setCraftTextures(ct, app.craftTexQuality) && ct;
+            if (ct && !app.craftTextures) app.setStatus(tr("Realistic craft textures could not be loaded"));
+            savePrefs(app);
+        }
+        y = wrap("High-resolution PBR surface maps (albedo, normal, roughness/metallic) modelled on real rockets and spacecraft, with Earthshine reflections, external raceways, and engine plumbing. Best paired with physically based shading.",
+                 rx, y + 36, colW, 13, col::faint) + 8;
+        if (app.craftTextures) {
+            int hit = chipRow(rx, y, "Texture resolution", {"1024", "2048"}, app.craftTexQuality);
+            if (hit >= 0) {
+                app.craftTexQuality = hit;
+                gfx::setCraftTextures(app.craftTextures, hit);
+                savePrefs(app);
+            }
+        }
     }
     // ---- about: version, data credits and the licences of the libraries
     y += 22;

@@ -1,5 +1,6 @@
 # build output (the executable is published as a GitHub release, not in the repository)
 /build*/
+/experiment_textures/
 
 # Python bytecode cache
 __pycache__/

@@ -5816,6 +5816,126 @@ bool shadowTestStep(App& app) {
     return true;
 }
 
+// ------------------------------------------------------------------ realistic craft PBR textures (--crafttextest)
+// Verifies the Beta embedded craft PBR textures (12 materials x Albedo / Normal / ORM): loading at 1024 and 2048 px,
+// visual difference in both launch pad and orbital views with PBR + shadows, and GPU texture release on disable.
+bool craftTexTestStep(App& app) {
+    World& W = app.world;
+    const Universe& U = W.U;
+    static int bad = 0, scene = 0;
+    static std::vector<float> lumOff;
+    auto check = [&](bool ok, const std::string& what) {
+        std::fprintf(T.log, "crafttextest: %s -> %s\n", what.c_str(), ok ? "ok" : "FAIL");
+        std::fflush(T.log);
+        bad += !ok;
+    };
+    auto lum = [&]() {
+        std::vector<float> out;
+        Image im = LoadImageFromScreen();
+        Color* px = LoadImageColors(im);
+        for (int y = 0; y < im.height; y += 6)
+            for (int x = 0; x < im.width; x += 6) {
+                Color c = px[y * im.width + x];
+                out.push_back(0.2126f * c.r + 0.7152f * c.g + 0.0722f * c.b);
+            }
+        UnloadImageColors(px);
+        UnloadImage(im);
+        return out;
+    };
+    int earth = U.find("Earth");
+    const char* names[] = {"pad_rocket", "orbit_station"};
+    auto setup = [&](int sc) {
+        W.newGame(Settings{});
+        app.gameStarted = true;
+        if (sc == 0) {
+            W.launch(craftFromDesign(builtinTemplates()[1]));
+            sunAt(W, earth, siteDir(30.4009, 130.97), 38);
+            app.screen = Screen::Flight;
+            flightOnEnter(app);
+            flightDebugView(0.7, 0.18, 24, Vec3d{0, 0, -4});
+        } else {
+            W.launchInOrbit(craftNamed("Station Core Module"), -1, 0);
+            int core = W.activeVessel()->id;
+            W.launchInOrbit(craftNamed("Crew Ferry"), core, 14);
+            for (int k = 0; k < 80; k++) {
+                bool sh = false;
+                Vec3d dir;
+                W.solarFluxAt(W.activeVessel()->ref, W.activeVessel()->r, &sh, &dir);
+                if (!sh) {
+                    for (int m = 0; m < 10; m++) {
+                        for (Vessel& v : W.vessels) keplerPropagate(v.r, v.v, U.bodies[v.ref].GM, 120);
+                        W.t += 120;
+                    }
+                    W.refreshStates();
+                    break;
+                }
+                for (Vessel& v : W.vessels) keplerPropagate(v.r, v.v, U.bodies[v.ref].GM, 120);
+                W.t += 120;
+                W.refreshStates();
+            }
+            app.screen = Screen::Flight;
+            flightOnEnter(app);
+            Vec3d up, north, east, toSun;
+            bool sh = false;
+            flightDebugHorizon(W, *W.activeVessel(), up, north, east);
+            W.solarFluxAt(W.activeVessel()->ref, W.activeVessel()->r, &sh, &toSun);
+            double sy = std::atan2(dot(toSun, north), dot(toSun, east));
+            flightDebugView(sy + 0.55, 0.22, 24, Vec3d{0, 0, 0});
+        }
+        app.hudHidden = true;
+    };
+    int f = T.frames;
+    if (f == 2) {
+        bad = 0;
+        scene = 0;
+        app.physicalShading = gfx::setPhysicalShading(true);
+        app.realShadows = gfx::setShadows(true, 1);
+        bool ok1024 = gfx::setCraftTextures(true, 0);
+        size_t b1024 = gfx::craftTextureBytes();
+        check(ok1024 && gfx::craftTexturesActive() && b1024 > 0, "embedded craft textures load at 1024 px");
+        bool ok2048 = gfx::setCraftTextures(true, 1);
+        size_t b2048 = gfx::craftTextureBytes();
+        check(ok2048 && gfx::craftTexturesActive() && b2048 > b1024 * 2, "embedded craft textures switch to 2048 px");
+        gfx::setCraftTextures(false, 1);
+        check(!gfx::craftTexturesActive() && gfx::craftTextureBytes() == 0, "disabling craft textures frees GPU textures");
+        setup(0);
+        return true;
+    }
+    int base = 2 + scene * 14, k = f - base;
+    if (k == 5) {
+        lumOff = lum();
+        shot((std::string("95_crafttex_") + names[scene] + "_off.png").c_str());
+        bool ok = gfx::setCraftTextures(true, 1);
+        app.craftTextures = ok;
+        check(ok && gfx::craftTexturesActive(), std::string("re-enabling craft textures for ") + names[scene]);
+        return true;
+    }
+    if (k == 10) {
+        std::vector<float> lOn = lum();
+        shot((std::string("95_crafttex_") + names[scene] + "_on.png").c_str());
+        double diff = 0, meanOn = 0;
+        size_t n = std::min(lOn.size(), lumOff.size());
+        for (size_t i = 0; i < n; i++) {
+            diff += std::fabs(lOn[i] - lumOff[i]) > 3.0f ? 1.0 : 0.0;
+            meanOn += lOn[i];
+        }
+        diff /= std::max<size_t>(n, 1);
+        meanOn /= std::max<size_t>(n, 1);
+        std::fprintf(T.log, "crafttextest: %s: %.1f %% pixels changed, mean luminance %.1f\n", names[scene], diff * 100.0, meanOn);
+        check(diff > 0.02 && meanOn > 10.0, std::string("craft textures visibly render in ") + names[scene]);
+        gfx::setCraftTextures(false, 1);
+        app.craftTextures = false;
+        if (++scene >= 2) {
+            app.hudHidden = false;
+            std::fprintf(T.log, "crafttextest: %s (%d failed)\n", bad ? "FAIL" : "all ok", bad);
+            return false;
+        }
+        setup(scene);
+        return true;
+    }
+    return true;
+}
+
 // ------------------------------------------------------------------ rovers (--rovertest)
 // the lunar rover at Hadley and the Mars rover at Jezero: drive (W), steer (D), stop and park (keys
 // released), drive off again, reverse (S); speed, heading, battery and the warp allowed while rolling
@@ -6202,6 +6322,7 @@ bool autotestInit(App& app, int argc, char** argv) {
         if (std::string(argv[i]) == "--rdvsweep") T.phase = 530;
         if (std::string(argv[i]) == "--launchwintest") T.phase = 550;
         if (std::string(argv[i]) == "--shadowtest") T.phase = 560;
+        if (std::string(argv[i]) == "--crafttextest") T.phase = 570;
         if (std::string(argv[i]) == "--savecheck" && i + 1 < argc) { T.phase = 540; g_saveCheck = argv[i + 1]; }
         if (std::string(argv[i]) == "--solartest") T.phase = 460;
         if (std::string(argv[i]) == "--startest") T.phase = 470;
@@ -7671,6 +7792,9 @@ bool autotestStep(App& app) {
         break;
     case 560:
         if (!shadowTestStep(app)) T.phase = 9;
+        break;
+    case 570:
+        if (!craftTexTestStep(app)) T.phase = 9;
         break;
     case 540:
         if (!saveCheckStep(app)) T.phase = 9;

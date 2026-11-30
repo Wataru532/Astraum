@@ -729,7 +729,13 @@ uniform vec2 uvScale;
 // textured finishes of the surface bases (13 printed regolith, 14 inflatable fabric, 15 crops under grow lights,
 // 16 sintered hex pavers): a generated texture, mapped triplanar in metres (texM metres per repeat)
 uniform sampler2D texture0;
+uniform sampler2D mapNormal;
+uniform sampler2D mapORM;
 uniform float texM;
+uniform int craftTexOn;
+uniform float craftTintMix;
+uniform float craftNormScale;
+uniform int craftTriplanar;
 // windows drawn into the surfaces (flush panes with their frames): world -> window frame (metres, z out of the hull),
 // half width at the lower edge, half height, upper / lower width, frame width; the frame colour
 uniform int nWin;
@@ -799,15 +805,135 @@ vec3 glassColor(vec3 N, vec3 V, vec3 L, float li, vec3 sunC) {
     c += sunC * li * (pow(rl, 1500.0) * 40.0 + pow(rl, 80.0) * 0.18);
     return c;
 }
+vec3 perturbNormalUV(vec3 N, vec3 pos, vec2 uv, vec3 mapN, float scale) {
+    vec3 dp1 = dFdx(pos), dp2 = dFdy(pos);
+    vec2 duv1 = dFdx(uv), duv2 = dFdy(uv);
+    vec3 dp2perp = cross(dp2, N), dp1perp = cross(N, dp1);
+    vec3 T = dp2perp * duv1.x + dp1perp * duv2.x;
+    vec3 B = dp2perp * duv1.y + dp1perp * duv2.y;
+    float m2 = max(dot(T, T), dot(B, B));
+    if (m2 < 1e-10) return N;
+    float invmax = inversesqrt(m2);
+    mat3 TBN = mat3(T * invmax, B * invmax, N);
+    vec3 n = mapN * 2.0 - 1.0;
+    n.xy *= scale;
+    return normalize(TBN * n);
+}
+void sampleCraftPbr(vec3 Ng, vec3 pos, vec2 uv, vec3 q3, int tri, float nScale, out vec3 alb, out vec3 Nw, out vec3 orm) {
+    if (tri == 0) {
+        alb = texture(texture0, uv).rgb;
+        vec3 mn = texture(mapNormal, uv).rgb;
+        orm = texture(mapORM, uv).rgb;
+        Nw = perturbNormalUV(Ng, pos, uv, mn, nScale);
+    } else {
+        vec3 an = pow(abs(normalize(vNo)), vec3(6.0));
+        an /= an.x + an.y + an.z + 1e-5;
+        vec2 ux = q3.yz, uy = q3.xz, uz = q3.xy;
+        alb = texture(texture0, ux).rgb * an.x + texture(texture0, uy).rgb * an.y + texture(texture0, uz).rgb * an.z;
+        orm = texture(mapORM, ux).rgb * an.x + texture(mapORM, uy).rgb * an.y + texture(mapORM, uz).rgb * an.z;
+        vec3 nx = perturbNormalUV(Ng, pos, ux, texture(mapNormal, ux).rgb, nScale);
+        vec3 ny = perturbNormalUV(Ng, pos, uy, texture(mapNormal, uy).rgb, nScale);
+        vec3 nz = perturbNormalUV(Ng, pos, uz, texture(mapNormal, uz).rgb, nScale);
+        Nw = normalize(nx * an.x + ny * an.y + nz * an.z);
+    }
+}
+vec3 acesFilm(vec3 x) {
+    x = max(x, vec3(0.0));
+    return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0);
+}
+vec3 sampleSpaceEnv(vec3 R, vec3 up, vec3 L, float rough, vec3 skyC, vec3 gndC, vec3 sunC, float li) {
+    float ru = dot(R, up);
+    bool inSpace = dot(skyC, vec3(1.0)) < 0.35;
+    vec3 env;
+    if (inSpace) {
+        float cloud = fbm(R.xy * 4.5 + R.z * 2.5);
+        vec3 earthCol = mix(vec3(0.42, 0.62, 0.90), vec3(1.18, 1.20, 1.22), smoothstep(0.28, 0.66, cloud));
+        earthCol *= (0.50 + 0.68 * max(dot(L, up) * 0.5 + 0.5, 0.30));
+        vec3 spaceCol = vec3(0.014, 0.018, 0.028);
+        float wSpace = smoothstep(-0.18 - rough * 0.35, 0.12 + rough * 0.35, ru);
+        env = mix(earthCol, spaceCol, wSpace);
+        float limb = exp(-pow((ru + 0.04) / (0.10 + rough * 0.28), 2.0));
+        env += vec3(0.45, 0.78, 1.22) * limb * (1.0 - rough * 0.55);
+    } else {
+        vec3 zenith = skyC * vec3(0.85, 0.95, 1.25) + vec3(0.05, 0.12, 0.25);
+        vec3 horizon = mix(skyC, vec3(0.92, 0.96, 1.0), 0.55) * 1.15;
+        vec3 ground = gndC * 1.15 + vec3(0.06, 0.06, 0.05);
+        float wSky = smoothstep(-0.08 - rough * 0.3, 0.18 + rough * 0.3, ru);
+        vec3 upper = mix(horizon, zenith, smoothstep(0.0, 0.65, max(ru, 0.0)));
+        env = mix(ground, upper, wSky);
+        float hBand = exp(-pow(ru / (0.14 + rough * 0.25), 2.0));
+        env += vec3(0.45, 0.52, 0.60) * hBand * (1.0 - rough * 0.65);
+    }
+    float rl = max(dot(R, L), 0.0);
+    float p = mix(220.0, 8.0, rough);
+    float glint = pow(rl, p) * mix(3.2, 0.22, rough);
+    env += sunC * li * glint;
+    return env;
+}
 void main() {
     if (cutOn == 1 && all(greaterThan(vP, cutLo)) && all(lessThan(vP, cutHi))) discard;
-    vec3 N = normalize(vN);
-    if (!gl_FrontFacing) N = -N;
+    vec3 Ng = normalize(vN);
+    if (!gl_FrontFacing) Ng = -Ng;
+    vec3 N = Ng;
     vec3 V = normalize(camPos - vW);
     vec2 m = vUV * uvScale;
     vec3 base = colDiffuse.rgb;
     float ks = 0.22, sh = 36.0, metal = 0.0, envK = 0.06;
-    if (finish == 1) {
+    float craftAO = 1.0, craftRough = -1.0;
+    if (craftTexOn == 1 && finish <= 10) {
+        vec2 uvT = m / max(texM, 0.01);
+        vec3 q3 = vP / max(texM, 0.01);
+        if (finish == 10) {
+            vec3 an = abs(vNo);
+            vec2 q = an.z > max(an.x, an.y) ? vP.xy : (an.x > an.y ? vP.yz : vP.xz);
+            float dn = dot(Ng, craftUp);
+            float lum = dot(base, vec3(0.299, 0.587, 0.114));
+            bool rcc = (shapeK == 1 && abs(vUV.y - 0.5) < 0.06) || (shapeK == 2 && vUV.y > 0.985);
+            if (rcc) {
+                base = vec3(0.32, 0.32, 0.34) * (0.88 + 0.22 * fbm(q * 3.5));
+                craftRough = 0.66; metal = 0.06; craftAO = 0.92;
+                ks = 0.12; sh = 16.0; envK = 0.05;
+            } else if (dn < -0.2 || lum < 0.4) {
+                vec3 alb, Nw, orm;
+                sampleCraftPbr(Ng, vW, uvT, q3, 1, craftNormScale, alb, Nw, orm);
+                base = alb * 0.72;
+                N = Nw;
+                craftAO = orm.r; craftRough = orm.g; metal = orm.b;
+                ks = 0.09; sh = 18.0; envK = 0.03;
+            } else {
+                float st = max(seam(q.x, 0.045, 0.0020), seam(q.y, 0.045, 0.0020));
+                float pnl = max(seam(q.x, 0.91, 0.009), seam(q.y, 0.76, 0.009));
+                vec2 cell = floor(q / vec2(0.91, 0.76));
+                float grime = fbm(q * 0.85);
+                base *= (0.95 + 0.05 * h21(cell)) * (1.0 - 0.08 * st - 0.16 * pnl) * (0.94 + 0.08 * grime);
+                vec3 mn = vec3(0.5 + (sin(q.x * 140.0) * 0.09), 0.5 + (sin(q.y * 140.0) * 0.09), 0.98);
+                N = perturbNormalUV(Ng, vW, q, mn, 0.45);
+                craftAO = 1.0 - 0.25 * pnl - 0.08 * st;
+                craftRough = clamp(0.60 + 0.18 * (1.0 - grime) + 0.12 * pnl, 0.48, 0.90);
+                metal = 0.02;
+                ks = 0.06; sh = 10.0; envK = 0.03;
+            }
+        } else {
+            vec2 uSample = (finish == 4) ? vec2(vUV.x * 1.0, vUV.y * 1.0) : uvT;
+            vec3 alb, Nw, orm;
+            sampleCraftPbr(Ng, vW, uSample, q3, craftTriplanar, craftNormScale, alb, Nw, orm);
+            if (finish == 5) {
+                float nv = max(dot(Nw, V), 0.0);
+                float blueMask = clamp((alb.b - alb.r) * 2.2, 0.0, 1.0);
+                alb += vec3(0.02, 0.10, 0.24) * blueMask * (0.35 + 0.65 * pow(1.0 - nv, 2.0));
+            } else if (finish == 6 && alb.r > alb.b * 1.3) {
+                alb = clamp(alb * vec3(1.08, 0.88, 0.62), 0.0, 1.0);
+            }
+            base = mix(alb, base * alb, craftTintMix);
+            N = Nw;
+            craftAO = orm.r;
+            craftRough = orm.g;
+            metal = orm.b;
+            ks = mix(0.15, 0.95, 1.0 - craftRough);
+            sh = mix(8.0, 140.0, (1.0 - craftRough) * (1.0 - craftRough));
+            envK = mix(0.04, 0.50, (1.0 - craftRough) * (0.4 + 0.6 * metal));
+        }
+    } else if (finish == 1) {
         float ph = m.x * 60.0;
         base *= 0.9 + 0.14 * vnoise(vec2(ph, m.y * 1.5)) * fine(ph);
         ks = 0.55; sh = 60.0; metal = 0.8; envK = 0.35;
@@ -917,6 +1043,9 @@ void main() {
         if (fr <= 0.0) continue;
         base = mix(base, winC[i] * (0.9 + 0.1 * smoothstep(0.0, a.w, sd)), fr);
         ks = mix(ks, 0.3, fr); sh = mix(sh, 30.0, fr); metal = mix(metal, 0.0, fr); envK = mix(envK, 0.06, fr);
+        N = normalize(mix(N, Ng, fr));
+        craftAO = mix(craftAO, 1.0, fr);
+        if (craftRough >= 0.0) craftRough = mix(craftRough, 0.30, fr);
         gMask = max(gMask, 1.0 - smoothstep(-aa, aa, sd));
     }
     float alphaOut = colDiffuse.a;
@@ -925,13 +1054,14 @@ void main() {
     {
         // Cook-Torrance: GGX distribution, Smith-Schlick geometry, Schlick Fresnel; energy-conserving diffuse;
         // the sky and the ground as a (roughness-blurred) environment; sunlight coloured by the air (sunTint)
-        float rough = clamp(sqrt(2.0 / (sh + 2.0)) * 1.15, 0.05, 1.0);
+        float rough = craftRough >= 0.0 ? clamp(craftRough, 0.05, 1.0) : clamp(sqrt(2.0 / (sh + 2.0)) * 1.15, 0.05, 1.0);
         float a = rough * rough, a2 = a * a;
         vec3 F0 = mix(vec3(0.04), base, metal);
         float NV = max(dot(N, V), 1e-4);
         vec3 c = vec3(0.0);
         float NL = max(dot(N, lightDir), 0.0);
-        float vis = NL > 0.0 ? shadowVis(vW, N, lightDir) : 1.0; // (the shadows of other parts and of the pad)
+        float vis = dot(Ng, lightDir) > 0.0 ? shadowVis(vW, Ng, lightDir) : 1.0; // (the shadows of other parts and of the pad)
+        float sunGain = craftTexOn == 1 ? 1.85 : 1.0;
         if (NL > 0.0) {
             vec3 Hh = normalize(lightDir + V);
             float NH = max(dot(N, Hh), 0.0), VH = max(dot(V, Hh), 0.0);
@@ -942,16 +1072,30 @@ void main() {
             vec3 F = F0 + (1.0 - F0) * pow(1.0 - VH, 5.0);
             vec3 spec = Dd * G * F / max(4.0 * NL * NV, 1e-4);
             vec3 kd = (1.0 - F) * (1.0 - metal);
-            c += (kd * base + spec * 3.14159265) * NL * lightI * sunTint * vis;
+            float microVis = craftTexOn == 1 ? mix(1.0, craftAO, 0.35) : 1.0;
+            c += (kd * base + spec * 3.14159265) * NL * lightI * sunGain * sunTint * vis * microVis;
         }
         vec3 Fa = F0 + (max(vec3(1.0 - rough), F0) - F0) * pow(1.0 - NV, 5.0);
         float upk = dot(N, envUp) * 0.5 + 0.5;
         vec3 irr = mix(envGround, envSky, upk);
         vec3 Rr = reflect(-V, N);
-        vec3 envR = mix(envGround, envSky, smoothstep(-0.2 - rough, 0.3 + rough, dot(Rr, envUp)));
-        envR = mix(envR, irr, rough);
-        c += (1.0 - Fa) * (1.0 - metal) * base * irr * ambient * 1.4 + Fa * envR * (0.25 + ambient);
-        c += base * emissive;
+        if (craftTexOn == 1) {
+            bool inSpace = dot(envSky, vec3(1.0)) < 0.35;
+            vec3 envR = sampleSpaceEnv(Rr, envUp, lightDir, rough, envSky, envGround, sunTint, lightI * vis);
+            vec3 earthBounce = inSpace ? vec3(0.20, 0.46, 0.90) * (0.28 + 0.65 * smoothstep(-0.35, 0.85, -dot(N, envUp))) * (0.35 + 0.65 * lightI)
+                                       : vec3(0.0);
+            vec3 diffEnv = inSpace ? (irr * ambient * 1.4 + earthBounce * 0.62)
+                                   : (irr * (0.24 + ambient * 1.65));
+            float specAO = clamp(pow(NV + craftAO, exp2(-16.0 * rough - 1.0)) - 1.0 + craftAO, 0.0, 1.0);
+            float envMul = mix(0.65, 1.25, metal) * (inSpace ? 0.95 : 0.72);
+            c += (1.0 - Fa) * (1.0 - metal) * base * diffEnv * craftAO + Fa * envR * envMul * specAO;
+            c += base * emissive;
+        } else {
+            vec3 envR = mix(envGround, envSky, smoothstep(-0.2 - rough, 0.3 + rough, dot(Rr, envUp)));
+            envR = mix(envR, irr, rough);
+            c += (1.0 - Fa) * (1.0 - metal) * base * irr * ambient * 1.4 + Fa * envR * (0.25 + ambient);
+            c += base * emissive;
+        }
         for (int i = 0; i < 4; i++) {
             if (i >= nSpots) break;
             vec3 Lv = spotPos[i] - vW;
@@ -962,7 +1106,8 @@ void main() {
             float nl = max(dot(N, L), 0.0);
             c += base * (1.0 - metal) * nl * spotCol * (cone * att) + F0 * nl * spotCol * (cone * att) * 0.5;
         }
-        if (gMask > 0.0) c = mix(c, glassColor(N, V, lightDir, lightI * vis, sunTint), gMask);
+        if (gMask > 0.0) c = mix(c, glassColor(Ng, V, lightDir, lightI * vis, sunTint), gMask);
+        if (craftTexOn == 1) c = acesFilm(c * 0.92);
         finalColor = vec4(c, alphaOut);
         return;
     }
@@ -975,10 +1120,12 @@ void main() {
     float up = dot(N, envUp) * 0.5 + 0.5;
     vec3 hemi = mix(envGround, envSky, up);
     vec3 R = reflect(-V, N);
-    vec3 env = mix(envGround, envSky, smoothstep(-0.2, 0.3, dot(R, envUp)));
+    vec3 env = craftTexOn == 1
+                   ? sampleSpaceEnv(R, envUp, lightDir, clamp(craftRough, 0.08, 1.0), envSky, envGround, vec3(1.0), lightI)
+                   : mix(envGround, envSky, smoothstep(-0.2, 0.3, dot(R, envUp)));
     float fres = pow(1.0 - max(dot(N, V), 0.0), 5.0);
-    vec3 c = base * (ambient * (0.55 + 0.9 * hemi) + diff) + specCol * spec + base * emissive;
-    c += env * mix(vec3(envK), base * envK * 2.0, metal) * (0.4 + 0.6 * fres) * (0.3 + lightI);
+    vec3 c = base * (ambient * (0.55 + 0.9 * hemi) * craftAO + diff * mix(1.0, craftAO, 0.35)) + specCol * spec + base * emissive;
+    c += env * mix(vec3(envK), base * envK * 1.8, metal) * (0.4 + 0.6 * fres) * (0.3 + lightI) * craftAO;
     c += vec3(fres * 0.05) * ambient * 4.0;
     for (int i = 0; i < 4; i++) {
         if (i >= nSpots) break;
@@ -992,7 +1139,8 @@ void main() {
         float sp = pow(max(dot(N, Hs), 0.0), sh) * ks * (0.5 + sh / 80.0);
         c += (base * ndl + mix(vec3(1.0), base * 1.6, metal) * sp * ndl) * spotCol * (cone * att);
     }
-    if (gMask > 0.0) c = mix(c, glassColor(N, V, lightDir, lightI, vec3(1.0)), gMask);
+    if (gMask > 0.0) c = mix(c, glassColor(Ng, V, lightDir, lightI, vec3(1.0)), gMask);
+    if (craftTexOn == 1) c = acesFilm(c * 1.05);
     finalColor = vec4(c, alphaOut);
 }
 )";
@@ -2386,7 +2534,7 @@ struct ShipLocs {
     int light = -1, lightI = -1, ambient = -1, emissive = -1, camPos = -1, finish = -1, objScale = -1, nSpots = -1, spotPos = -1, spotDir = -1,
         spotCol = -1, spotRange = -1, uv = -1, envUp = -1, envSky = -1, envGround = -1, sunTint = -1, model = -1, normal = -1;
     int nWin = -1, winM[8] = {-1, -1, -1, -1, -1, -1, -1, -1}, winA = -1, winC = -1, cutOn = -1, cutLo = -1, cutHi = -1, craftUp = -1, shapeK = -1;
-    int texM = -1;
+    int texM = -1, craftOn = -1, craftTint = -1, craftNorm = -1, craftTri = -1;
 };
 ShipLocs shipLocsOf(Shader& sh) {
     ShipLocs L;
@@ -2421,12 +2569,19 @@ ShipLocs shipLocsOf(Shader& sh) {
     L.craftUp = GetShaderLocation(sh, "craftUp");
     L.shapeK = GetShaderLocation(sh, "shapeK");
     L.texM = GetShaderLocation(sh, "texM");
+    L.craftOn = GetShaderLocation(sh, "craftTexOn");
+    L.craftTint = GetShaderLocation(sh, "craftTintMix");
+    L.craftNorm = GetShaderLocation(sh, "craftNormScale");
+    L.craftTri = GetShaderLocation(sh, "craftTriplanar");
     sh.locs[SHADER_LOC_MAP_DIFFUSE] = GetShaderLocation(sh, "texture0");
+    sh.locs[SHADER_LOC_MAP_NORMAL] = GetShaderLocation(sh, "mapNormal");
+    sh.locs[SHADER_LOC_MAP_ROUGHNESS] = GetShaderLocation(sh, "mapORM");
     return L;
 }
-int shipSunTint = -1, shipTexM = -1;
+int shipSunTint = -1, shipTexM = -1, shipCraftOn = -1, shipCraftTint = -1, shipCraftNorm = -1, shipCraftTri = -1;
 void applyShipLocs(const ShipLocs& L) {
     shipTexM = L.texM;
+    shipCraftOn = L.craftOn; shipCraftTint = L.craftTint; shipCraftNorm = L.craftNorm; shipCraftTri = L.craftTri;
     shipLight = L.light; shipLightI = L.lightI; shipAmbient = L.ambient; shipEmissive = L.emissive; shipCamPos = L.camPos;
     shipFinish = L.finish; shipObjScale = L.objScale; shipNSpots = L.nSpots; shipSpotPos = L.spotPos; shipSpotDir = L.spotDir;
     shipSpotCol = L.spotCol; shipSpotRange = L.spotRange; shipUV = L.uv; shipEnvUp = L.envUp; shipEnvSky = L.envSky;
@@ -2434,6 +2589,101 @@ void applyShipLocs(const ShipLocs& L) {
     shipNWin = L.nWin; shipWinA = L.winA; shipWinC = L.winC; shipCutOn = L.cutOn; shipCutLo = L.cutLo; shipCutHi = L.cutHi;
     shipCraftUp = L.craftUp; shipShapeK = L.shapeK;
     for (int i = 0; i < 8; i++) shipWinM[i] = L.winM[i];
+}
+// Beta: embedded realistic PBR craft texture sets (app.rc IDs 501-536)
+struct CraftPbrMat {
+    Texture2D alb{}, nrm{}, orm{};
+    float metres = 2.0f;
+    float tintMix = 1.0f;
+    float normScale = 1.0f;
+    int triplanar = 0;
+    bool ok = false;
+};
+CraftPbrMat g_craftMat[11]{};
+CraftPbrMat g_craftSilverFoil{};
+bool g_craftTexOn = false, g_craftTexLoaded = false;
+int g_craftTexQ = -1;
+size_t g_craftTexBytes = 0;
+void unloadCraftTextures() {
+    auto drop = [](CraftPbrMat& m) {
+        if (m.alb.id) UnloadTexture(m.alb);
+        if (m.nrm.id) UnloadTexture(m.nrm);
+        if (m.orm.id) UnloadTexture(m.orm);
+        m = {};
+    };
+    for (auto& m : g_craftMat) drop(m);
+    drop(g_craftSilverFoil);
+    g_craftTexLoaded = false;
+    g_craftTexQ = -1;
+    g_craftTexBytes = 0;
+}
+Texture2D loadCraftResTex(int resId, int targetRes, size_t& bytesOut) {
+    const void* data = nullptr;
+    size_t sz = 0;
+    if (!winshell::resource(resId, data, sz) || !data || sz == 0 || sz > (1u << 26)) return {};
+    Image im = LoadImageFromMemory(".jpg", (const unsigned char*)data, (int)sz);
+    if (!im.data) return {};
+    if (targetRes > 0 && (im.width > targetRes || im.height > targetRes)) ImageResize(&im, targetRes, targetRes);
+    Texture2D t = LoadTextureFromImage(im);
+    size_t w = (size_t)std::max(0, im.width), h = (size_t)std::max(0, im.height);
+    UnloadImage(im);
+    if (!t.id) return {};
+    GenTextureMipmaps(&t);
+    SetTextureFilter(t, TEXTURE_FILTER_ANISOTROPIC_8X);
+    SetTextureWrap(t, TEXTURE_WRAP_REPEAT);
+    bytesOut += w * h * 4 * 4 / 3;
+    return t;
+}
+bool ensureCraftTextures(int quality) {
+    int q = std::clamp(quality, 0, 1);
+    if (g_craftTexLoaded && g_craftTexQ == q) return true;
+    unloadCraftTextures();
+    int targetRes = q == 0 ? 1024 : 2048;
+    struct Cfg { int fin; int baseId; float m; float tint; float nrm; int tri; };
+    const Cfg cfgs[] = {
+        {FIN_PAINT,    501,  6.8f, 0.98f, 0.42f, 0},
+        {FIN_METAL,    504,  2.6f, 0.72f, 0.44f, 0},
+        {FIN_FOAM,     507,  9.0f, 0.16f, 0.50f, 0},
+        {FIN_CARBON,   510,  0.85f, 0.35f, 0.46f, 0},
+        {FIN_NOZZLE,   513,  2.8f, 0.08f, 0.48f, 0},
+        {FIN_SOLAR,    516,  1.65f, 0.00f, 0.40f, 0},
+        {FIN_FOIL,     519,  2.45f, 0.00f, 0.78f, 1},
+        {FIN_ABLATOR,  522,  2.2f, 0.30f, 0.55f, 1},
+        {FIN_STEEL,    525,  7.3f, 0.45f, 0.42f, 0},
+        {FIN_CONCRETE, 528, 30.0f, 0.88f, 0.32f, 1},
+        {FIN_TILES,    531,  1.8f, 0.00f, 0.48f, 1},
+    };
+    size_t bytes = 0;
+    bool allOk = true;
+    for (const auto& c : cfgs) {
+        CraftPbrMat& m = g_craftMat[c.fin];
+        m.alb = loadCraftResTex(c.baseId + 0, targetRes, bytes);
+        m.nrm = loadCraftResTex(c.baseId + 1, targetRes, bytes);
+        m.orm = loadCraftResTex(c.baseId + 2, targetRes, bytes);
+        m.metres = c.m;
+        m.tintMix = c.tint;
+        m.normScale = c.nrm;
+        m.triplanar = c.tri;
+        m.ok = (m.alb.id && m.nrm.id && m.orm.id);
+        allOk &= m.ok;
+    }
+    g_craftSilverFoil.alb = loadCraftResTex(534, targetRes, bytes);
+    g_craftSilverFoil.nrm = loadCraftResTex(535, targetRes, bytes);
+    g_craftSilverFoil.orm = loadCraftResTex(536, targetRes, bytes);
+    g_craftSilverFoil.metres = 2.45f;
+    g_craftSilverFoil.tintMix = 0.00f;
+    g_craftSilverFoil.normScale = 0.78f;
+    g_craftSilverFoil.triplanar = 1;
+    g_craftSilverFoil.ok = (g_craftSilverFoil.alb.id && g_craftSilverFoil.nrm.id && g_craftSilverFoil.orm.id);
+    allOk &= g_craftSilverFoil.ok;
+    if (!allOk) {
+        unloadCraftTextures();
+        return false;
+    }
+    g_craftTexLoaded = true;
+    g_craftTexQ = q;
+    g_craftTexBytes = bytes;
+    return true;
 }
 Shader shipStd{}, shipPbr{}, planetStd{}, planetPbr{}, skyShader{};
 ShipLocs shipLocStd, shipLocPbr;
@@ -2654,6 +2904,7 @@ void shutdown() {
     UnloadTexture(whiteTex);
     UnloadTexture(glowTex);
     if (shadowTex.id) UnloadTexture(shadowTex);
+    unloadCraftTextures();
     shutdownExtra();
 }
 
@@ -2947,6 +3198,30 @@ void piece(const DrawCtx& c, const Mesh& m, const Matrix& local, Color col, floa
     setI(shipShader, shipShapeK, g_shapeK);
     g_scale = {1, 1, 1};
     g_shapeK = 0;
+    bool useCraft = g_craftTexOn && g_craftTexLoaded && g_fin >= 0 && g_fin <= 10 && g_craftMat[g_fin].ok;
+    if (useCraft) {
+        bool silverFoil = (g_fin == FIN_FOIL && g_craftSilverFoil.ok && col.r > 175 && col.g > 175 && col.b > 175);
+        const CraftPbrMat& cm = silverFoil ? g_craftSilverFoil : g_craftMat[g_fin];
+        Texture2D prevD = shipMat.maps[MATERIAL_MAP_DIFFUSE].texture;
+        Texture2D prevN = shipMat.maps[MATERIAL_MAP_NORMAL].texture;
+        Texture2D prevR = shipMat.maps[MATERIAL_MAP_ROUGHNESS].texture;
+        shipMat.maps[MATERIAL_MAP_DIFFUSE].texture = cm.alb;
+        shipMat.maps[MATERIAL_MAP_NORMAL].texture = cm.nrm;
+        shipMat.maps[MATERIAL_MAP_ROUGHNESS].texture = cm.orm;
+        int tri = cm.triplanar || (m.vaoId == cubeMesh.vaoId && g_fin != FIN_SOLAR) ? 1 : 0;
+        setI(shipShader, shipCraftOn, 1);
+        setF(shipShader, shipTexM, cm.metres);
+        setF(shipShader, shipCraftTint, cm.tintMix);
+        setF(shipShader, shipCraftNorm, cm.normScale);
+        setI(shipShader, shipCraftTri, tri);
+        DrawMesh(m, shipMat, MatrixMultiply(local, c.base));
+        setI(shipShader, shipCraftOn, 0);
+        shipMat.maps[MATERIAL_MAP_DIFFUSE].texture = prevD;
+        shipMat.maps[MATERIAL_MAP_NORMAL].texture = prevN;
+        shipMat.maps[MATERIAL_MAP_ROUGHNESS].texture = prevR;
+        return;
+    }
+    setI(shipShader, shipCraftOn, 0);
     DrawMesh(m, shipMat, MatrixMultiply(local, c.base));
 }
 
@@ -4171,6 +4446,10 @@ void drawLaunchPad(const PadSpec& ps, const Mat3d& rot, const Vec3d& origin, con
 
 // the surface finish of a component
 int finishOf(const Component& k) {
+    if (g_craftTexOn) {
+        if (k.name.find("MLI") != std::string::npos) return FIN_FOIL;
+        if (k.name.find("Nozzle") != std::string::npos) return FIN_NOZZLE;
+    }
     const PartDef* def = (k.def >= 0 && k.def < (int)CATALOG.defs.size()) ? &CATALOG.defs[k.def] : nullptr;
     switch (k.func) {
     case Func::Tank: return finishForProp(k.prop);
@@ -4516,11 +4795,42 @@ void drawCraft(const CraftVisual& cv, const Mat3d& rot, const Vec3d& origin, con
                 const Vec3d& o = pos[bi];
                 bool bellFiring = firing && !((k.engOff >> bi) & 1); // (nozzles the pilot switched off stay dark)
                 double throatR = bellR * 0.28, chamberL = bellL * 0.25;
-                lcyl(c, M, h / 2 - plateH - chamberL, chamberL, throatR * 1.3, throatR * 1.5, Color{90, 92, 98, col.a}, o.x, o.y, em);
+                lcyl(c, M, h / 2 - plateH - chamberL, chamberL, throatR * 1.3, throatR * 1.5,
+                     g_craftTexOn ? Color{155, 160, 168, col.a} : Color{90, 92, 98, col.a}, o.x, o.y, em);
                 double bz = h / 2 - plateH - bellL;
-                Color bellCol = def->powerUse > 0 ? Color{110, 120, 140, col.a} : Color{75, 60, 50, col.a};
+                Color bellCol = def->powerUse > 0 ? Color{110, 120, 140, col.a}
+                                                  : (g_craftTexOn ? Color{205, 210, 218, col.a} : Color{75, 60, 50, col.a});
                 float glow = bellFiring ? (float)(0.15 + 0.4 * level) : 0.f;
                 bellNozzle(c, M, bz, bellL * 0.78, bellR, bellCol, o.x, o.y, em, glow, def->powerUse > 0 ? FIN_METAL : FIN_NOZZLE);
+                if (g_craftTexOn && !def->powerUse) {
+                    FinScope mf(FIN_METAL);
+                    Color alloy{188, 194, 202, col.a}, darkM{96, 102, 110, col.a};
+                    double zTop = h / 2 - plateH;
+                    double zThroat = bz + bellL * 0.76;
+                    lcyl(c, M, zThroat - bellR * 0.08, bellR * 0.14, bellR * 0.44, bellR * 0.44, alloy, o.x, o.y, em);
+                    lcyl(c, M, zTop - chamberL * 0.35, chamberL * 0.22, throatR * 1.65, throatR * 1.65, darkM, o.x, o.y, em);
+                    for (int s = 0; s < 2; s++) {
+                        double ang = s * PI + 0.55;
+                        Vec3d p0{o.x + std::cos(ang) * bellR * 0.52, o.y + std::sin(ang) * bellR * 0.52, zTop - chamberL * 0.45};
+                        Vec3d p1{o.x + std::cos(ang) * bellR * 0.62, o.y + std::sin(ang) * bellR * 0.62, bz + bellL * 0.52};
+                        Vec3d p2{o.x + std::cos(ang) * bellR * 0.46, o.y + std::sin(ang) * bellR * 0.46, zTop};
+                        lcyl(c, M, p0.z - bellR * 0.14, bellR * 0.28, bellR * 0.14, bellR * 0.14, alloy, p0.x, p0.y, em);
+                        auto pipe = [&](Vec3d a, Vec3d b, double rad, Color pc) {
+                            Vec3d d = b - a;
+                            double l = len(d);
+                            if (l < 1e-4) return;
+                            Vec3d z = d / l, x = anyPerp(z), y = cross(z, x);
+                            g_uv = {(float)(TAU * rad), (float)l};
+                            g_scale = {(float)rad, (float)rad, (float)l};
+                            piece(c, frustum(1, 1), MatrixMultiply(toMatrix(Mat3d::fromCols(x, y, z), a, rad, rad, l), M), pc, em);
+                        };
+                        pipe(p2, p0, bellR * 0.055, alloy);
+                        pipe(p0, p1, bellR * 0.048, alloy);
+                        Vec3d ga{o.x + std::cos(ang + 1.57) * bellR * 0.58, o.y + std::sin(ang + 1.57) * bellR * 0.58, zTop};
+                        Vec3d gb{o.x + std::cos(ang + 1.57) * bellR * 0.34, o.y + std::sin(ang + 1.57) * bellR * 0.34, zThroat};
+                        pipe(ga, gb, bellR * 0.036, darkM);
+                    }
+                }
                 if (bellFiring) {
                     double pa = std::clamp(cv.pressureAtm, 0.0, 1.0);
                     // thrust fraction (0..1): the flame grows longer, wider and brighter with thrust
@@ -4546,22 +4856,75 @@ void drawCraft(const CraftVisual& cv, const Mat3d& rot, const Vec3d& origin, con
                 Color bc{(unsigned char)(col.r * 0.55), (unsigned char)(col.g * 0.55), (unsigned char)(col.b * 0.55), col.a};
                 lcyl(c, M, -h / 2, band, k.dims.x * 1.01, k.dims.x * 1.01, bc, 0, 0, em);
                 lcyl(c, M, h / 2 - band, band, k.dims.y * 1.01, k.dims.y * 1.01, bc, 0, 0, em);
+                if (g_craftTexOn && h >= 2.2 && std::fabs(k.dims.x - k.dims.y) < 0.08 && k.dims.x >= 0.9) {
+                    double R = k.dims.x;
+                    double rwW = std::clamp(R * 0.075, 0.08, 0.22), rwD = rwW * 0.65;
+                    Color rwCol = (fin == FIN_STEEL || fin == FIN_FOAM) ? Color{168, 174, 182, col.a} : col;
+                    {
+                        FinScope rf(fin == FIN_FOAM ? FIN_METAL : fin);
+                        for (int side = -1; side <= 1; side += 2) {
+                            double w = side > 0 ? rwW : rwW * 0.65;
+                            double d = side > 0 ? rwD : rwD * 0.65;
+                            g_uv = {(float)w, (float)(h * 0.94)};
+                            g_scale = {(float)d, (float)w, (float)(h * 0.94)};
+                            piece(c, cubeMesh, MatrixMultiply(toMatrix(Mat3d{}, {side * (R + d * 0.35), 0, 0}, d, w, h * 0.94), M), rwCol, em);
+                        }
+                    }
+                    if (fin == FIN_PAINT && h >= 3.5) {
+                        FinScope sf(FIN_PAINT);
+                        Color ribCol{236, 239, 243, col.a}, ringCol{210, 214, 220, col.a};
+                        double skirtH = std::min(1.5, h * 0.13);
+                        for (int end = 0; end < 2; end++) {
+                            double zc = end == 0 ? (-h / 2 + band + skirtH * 0.5) : (h / 2 - band - skirtH * 0.5);
+                            lcyl(c, M, zc - skirtH * 0.5, 0.07, R * 1.012, R * 1.012, ringCol, 0, 0, em);
+                            lcyl(c, M, zc + skirtH * 0.5 - 0.07, 0.07, R * 1.012, R * 1.012, ringCol, 0, 0, em);
+                            int nRibs = 36;
+                            double ribW = std::max(0.030, TAU * R / nRibs * 0.34);
+                            for (int ri = 0; ri < nRibs; ri++) {
+                                double a = ri * TAU / nRibs;
+                                Mat3d Rr = rotZ(a);
+                                Vec3d rp{std::cos(a) * (R + 0.010), std::sin(a) * (R + 0.010), zc};
+                                g_uv = {(float)ribW, (float)skirtH};
+                                g_scale = {0.024f, (float)ribW, (float)skirtH};
+                                piece(c, cubeMesh, MatrixMultiply(toMatrix(Rr, rp, 0.024, ribW, skirtH), M), ribCol, em);
+                            }
+                        }
+                    }
+                }
             }
             break;
         }
         case Func::Solar: {
             float st = std::clamp(cv.solarT, 0.f, 1.f);
+            auto drawSolarFramed = [&](const Vec3d& ds, const Matrix& Ms) {
+                shapePiece(c, k.shape, ds, Ms, Color{38, 58, 118, col.a}, em + 0.05f);
+                if (g_craftTexOn && k.shape == Shape::Box && ds.x > 0.3 && ds.z > 0.3) {
+                    FinScope mf(FIN_METAL);
+                    Color al{215, 222, 232, col.a};
+                    double fw = std::clamp(std::min(ds.x, ds.z) * 0.028, 0.025, 0.07);
+                    double th = std::max(ds.y * 1.45, 0.035);
+                    auto bar = [&](Vec3d p, Vec3d s) {
+                        g_uv = {(float)std::max(s.x, s.y), (float)s.z};
+                        g_scale = {(float)s.x, (float)s.y, (float)s.z};
+                        piece(c, cubeMesh, MatrixMultiply(toMatrix(Mat3d{}, p, s.x, s.y, s.z), Ms), al, em);
+                    };
+                    bar({0, 0, ds.z * 0.5}, {ds.x + fw, th, fw});
+                    bar({0, 0, -ds.z * 0.5}, {ds.x + fw, th, fw});
+                    bar({ds.x * 0.5, 0, 0}, {fw, th, ds.z + fw});
+                    bar({-ds.x * 0.5, 0, 0}, {fw, th, ds.z + fw});
+                }
+            };
             if (cv.stowed && i < cv.stowed->size() && st < 0.999f) {
                 const Component& sk = (*cv.stowed)[i];
                 if (st <= 0.001f) {
-                    shapePiece(c, sk.shape, sk.dims, compMatrix(sk), Color{38, 58, 118, col.a}, em + 0.05f);
+                    drawSolarFramed(sk.dims, compMatrix(sk));
                 } else {
                     Mat3d Rs;
                     Vec3d ps, ds;
                     solarPose(k, sk, st, Rs, ps, ds);
-                    shapePiece(c, k.shape, ds, toMatrix(Rs, ps), Color{38, 58, 118, col.a}, em + 0.05f);
+                    drawSolarFramed(ds, toMatrix(Rs, ps));
                 }
-            } else shapePiece(c, k.shape, k.dims, M, Color{38, 58, 118, col.a}, em + 0.05f);
+            } else drawSolarFramed(k.dims, M);
             break;
         }
         case Func::Rotor: {
@@ -5096,6 +5459,21 @@ bool setPhysicalShading(bool on) {
     return use == on;
 }
 bool physicalShading() { return g_pbr; }
+bool setCraftTextures(bool on, int quality) {
+    if (!on) {
+        g_craftTexOn = false;
+        unloadCraftTextures();
+        return true;
+    }
+    if (!ensureCraftTextures(quality)) {
+        g_craftTexOn = false;
+        return false;
+    }
+    g_craftTexOn = true;
+    return true;
+}
+bool craftTexturesActive() { return g_craftTexOn && g_craftTexLoaded; }
+size_t craftTextureBytes() { return g_craftTexBytes; }
 
 // ------------------------------------------------------------------ realistic shadows (shadow map + PCSS)
 namespace {

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(Astraum VERSION 1.2.1 LANGUAGES C CXX RC)
+project(Astraum VERSION 1.3.0 LANGUAGES C CXX RC)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -59,9 +59,10 @@ target_compile_options(Astraum PRIVATE ${ASTRAUM_CXX_FLAGS})
 
 # embedded resources: rebuild app.rc when an asset changes
 file(GLOB SF_MAPS CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/assets/maps/* ${CMAKE_SOURCE_DIR}/assets/sky/*)
+file(GLOB SF_CRAFT CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/assets/craft/*.jpg)
 file(GLOB SF_AUDIO CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/src/audio/fx/* ${CMAKE_SOURCE_DIR}/src/audio/bgm/*)
 set_source_files_properties(${CMAKE_SOURCE_DIR}/src/app.rc PROPERTIES OBJECT_DEPENDS
-                            "${CMAKE_SOURCE_DIR}/src/app.manifest;${CMAKE_SOURCE_DIR}/assets/icon.ico;${CMAKE_SOURCE_DIR}/THIRD_PARTY_NOTICES.txt;${SF_MAPS};${SF_AUDIO}")
+                            "${CMAKE_SOURCE_DIR}/src/app.manifest;${CMAKE_SOURCE_DIR}/assets/icon.ico;${CMAKE_SOURCE_DIR}/THIRD_PARTY_NOTICES.txt;${SF_MAPS};${SF_CRAFT};${SF_AUDIO}")
 
 if(MINGW)
   if(SF_NOSTRIP OR CMAKE_BUILD_TYPE STREQUAL "Debug")
