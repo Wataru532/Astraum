@@ -366,6 +366,9 @@ void beginFrameScale() {
         g_ui = s;
         if (g_fontPx > 0 && std::fabs(g_ui * g_scale * g_lineRatio - g_fontPx) / g_fontPx > 0.08f) setLanguage(g_lang);
     }
+    rlDrawRenderBatchActive();
+    rlMatrixMode(RL_MODELVIEW);
+    rlLoadIdentity();
     rlScalef(g_ui, g_ui, 1.0f);
     SetMouseScale(1.0f / g_ui, 1.0f / g_ui);
     gfx::setUiScale(g_ui);

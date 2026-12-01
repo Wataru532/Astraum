@@ -6458,7 +6458,6 @@ void endHdrPass(float exposure, float bloomStrength) {
     SetShaderValueTexture(g_shComp, g_compBloom, g_bloomA.texture);
     DrawTexturePro(g_hdrScene.texture, {0, 0, (float)sw, -(float)sh}, {0, 0, (float)sw, (float)sh}, {0, 0}, 0, WHITE);
     EndShaderMode();
-    rlScalef(g_uiScale, g_uiScale, 1.0f);
 }
 
 void drawCloudLayer(const Universe& U, int body, const Vec3d& center, double radiusUnits, const Mat3d& rot,
