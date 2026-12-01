@@ -793,6 +793,8 @@ void renderFlight(App& app, Vessel& av) {
     gfx::begin3D(cam, 0.1, 1000);
     gfx::drawStarfield(starA);
     gfx::end3D();
+    if (!rb.isStar && rb.atmTop > 0 && camAlt < rb.atmTop)
+        gfx::drawSkyClouds(U, ref, camRel, cam.fwd, cam.up, cam.fovy, U.bodyRot(ref, W.t), sunCam, 1.0f);
     gputime::mark("clear+stars");
     {
         // comets: their comae and tails on the sky (behind the planets drawn next)

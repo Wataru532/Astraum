@@ -3228,6 +3228,8 @@ void World::stage(Vessel& v) {
     Vec3d oldCom = v.mp.com;
     std::vector<Component> nc, dc;
     std::vector<double> np, nh, dp, dh;
+    std::vector<float> keepEng;
+    std::vector<uint8_t> keepJet;
     for (size_t i = 0; i < v.comps.size(); i++) {
         if (v.comps[i].stage == v.stage) {
             dc.push_back(v.comps[i]);
@@ -3238,6 +3240,8 @@ void World::stage(Vessel& v) {
         nc.push_back(v.comps[i]);
         np.push_back(v.prop[i]);
         nh.push_back(v.heat[i]);
+        keepEng.push_back(i < v.engLevel.size() ? v.engLevel[i] : 0.f);
+        keepJet.push_back(i < v.jetMode.size() ? v.jetMode[i] : (uint8_t)0);
     }
     Vessel before = v; // (state at the separation, for the debris)
     v.comps = nc;
@@ -3252,15 +3256,27 @@ void World::stage(Vessel& v) {
     }
     bool newHas = false;
     for (size_t i = 0; i < v.comps.size(); i++)
-        if (v.comps[i].stage == v.stage && v.comps[i].func == Func::Engine && v.phys[i].thrustVac > 0) newHas = true;
-    // the next stage starts with its engines off (lit by the next staging command), unless they were
-    // already burning beside the side boosters that just separated
+        if (v.comps[i].stage == v.stage &&
+            ((v.comps[i].func == Func::Engine && v.phys[i].thrustVac > 0) || v.comps[i].func == Func::Jet || v.comps[i].func == Func::Rotor))
+            newHas = true;
+    // the next stage starts with its engines off (lit by the next staging command), unless engines on the
+    // remaining vessel were already burning before separation (core stage beside boosters, jets, rotors)
     bool burning = false;
-    if (v.ignited)
-        for (const Component& c : v.comps)
-            if (c.func == Func::Engine && engineFires(v, c) && c.fireFrom >= 0 && c.fireFrom <= oldStage) burning = true;
+    if (v.ignited) {
+        for (size_t i = 0; i < v.comps.size(); i++) {
+            const Component& c = v.comps[i];
+            bool isThruster = (c.func == Func::Engine && v.phys[i].thrustVac > 0) || c.func == Func::Jet || c.func == Func::Rotor;
+            if (!isThruster || !engineFires(v, c)) continue;
+            if ((c.fireFrom >= 0 && c.fireFrom <= oldStage) || (i < keepEng.size() && keepEng[i] > 1e-3f)) burning = true;
+        }
+    }
     v.ignited = burning;
-    if (!burning) std::fill(v.engLevel.begin(), v.engLevel.end(), 0.f);
+    if (burning) {
+        v.engLevel = keepEng;
+        v.jetMode = keepJet;
+    } else {
+        std::fill(v.engLevel.begin(), v.engLevel.end(), 0.f);
+    }
     event(v, SimEvent::Stage);
     if (burning) toast("Side boosters separated - core stage still burning", {255, 190, 110, 255});
     else toast(newHas ? "Stage separation - next stage engines off (Space to ignite)" : "Stage separation", {255, 190, 110, 255});
@@ -3391,6 +3407,8 @@ int World::launchAircraft(const Craft& craft, int body) {
 void World::jettisonFairing(Vessel& v, bool debris) {
     std::vector<Component> keep, half[2];
     std::vector<double> kp, kh;
+    std::vector<float> ke;
+    std::vector<uint8_t> kj;
     for (size_t i = 0; i < v.comps.size(); i++) {
         const Component& c = v.comps[i];
         if (c.func == Func::Fairing) half[std::cos(c.rotDeg.z * DEG) >= 0 ? 0 : 1].push_back(c);
@@ -3398,6 +3416,8 @@ void World::jettisonFairing(Vessel& v, bool debris) {
             keep.push_back(c);
             kp.push_back(i < v.prop.size() ? v.prop[i] : 0.0);
             kh.push_back(i < v.heat.size() ? v.heat[i] : 0.0);
+            ke.push_back(i < v.engLevel.size() ? v.engLevel[i] : 0.f);
+            kj.push_back(i < v.jetMode.size() ? v.jetMode[i] : (uint8_t)0);
         }
     }
     if (half[0].empty() && half[1].empty()) {
@@ -3412,6 +3432,8 @@ void World::jettisonFairing(Vessel& v, bool debris) {
     v.prop = kp;
     v.heat = kh;
     setupVessel(v, true);
+    v.engLevel = ke;
+    v.jetMode = kj;
     followCoM(*this, v, oldCom, t);
     bool isActive = activeVessel() && activeVessel()->id == vid;
     if (isActive && debris) toast("Payload fairing jettisoned", {200, 220, 255, 255}); // (not for starts in orbit)
@@ -3487,6 +3509,24 @@ void World::releaseDebris(const Vessel& parent, const std::vector<Component>& co
                 d.prop.push_back(i < (int)prop.size() ? prop[i] : 0.0);
                 d.heat.push_back(i < (int)heat.size() ? heat[i] : 0.0);
             }
+        // Preserve deployed hardware & animation states (solar panels, legs, sails, bay, chutes, flaps, RCS)
+        // BEFORE setupVessel so separated stages never snap retracted/closed on stage separation
+        d.solarDeployed = parent.solarDeployed;
+        d.solarT = parent.solarT;
+        d.legsDeployed = parent.legsDeployed;
+        d.legsT = parent.legsT;
+        d.sailDeployed = parent.sailDeployed;
+        d.sailT = parent.sailT;
+        d.bayOpen = parent.bayOpen;
+        d.bayT = parent.bayT;
+        d.chuteDeployed = parent.chuteDeployed;
+        d.chuteCut = parent.chuteCut;
+        d.chuteOpen = parent.chuteOpen;
+        d.chuteT = parent.chuteT;
+        d.flapStage = parent.flapStage;
+        d.flapPos = parent.flapPos;
+        d.rcs = parent.rcs;
+        d.spool = parent.spool;
         setupVessel(d, true);
         // (setupVessel may refill the tanks: restore what was left in them)
         {
@@ -3507,13 +3547,26 @@ void World::releaseDebris(const Vessel& parent, const std::vector<Component>& co
         d.v = parent.v + parent.q.rotate(away * push);
         d.w = parent.w + Vec3d{away.y, -away.x, 0} * 0.08;
         d.landed = false;
-        d.throttle = 0;
         d.sas = SAS::Off;
         d.launchTime = t;
-        d.charge = 0;
-        // a solid booster that still holds propellant goes on burning (it cannot be shut down)
-        for (size_t i = 0; i < d.comps.size(); i++)
-            if (d.comps[i].func == Func::Engine && d.comps[i].def >= 0 && CATALOG.defs[d.comps[i].def].kind == PK::SRB && d.prop[i] > 0) d.ignited = true;
+        d.charge = (d.chargeCap > 0 && parent.chargeCap > 1e-9) ? clampd(parent.charge * (d.chargeCap / parent.chargeCap), 0.0, d.chargeCap) : 0.0;
+        // Preserve engine ignition, throttle, and active engine firing levels on the separated stage
+        d.ignited = parent.ignited;
+        d.throttle = parent.ignited ? parent.throttle : 0.0;
+        d.jetMode.assign(d.comps.size(), 0);
+        for (size_t i = 0; i < d.comps.size(); i++) {
+            const Component& dc = d.comps[i];
+            // A solid booster that still holds propellant goes on burning (it cannot be shut down)
+            if (dc.func == Func::Engine && dc.def >= 0 && CATALOG.defs[dc.def].kind == PK::SRB && d.prop[i] > 0) d.ignited = true;
+            for (size_t pi = 0; pi < parent.comps.size(); pi++) {
+                const Component& pc = parent.comps[pi];
+                if (pc.stage == dc.stage && pc.func == dc.func && pc.def == dc.def && len2(pc.pos - dc.pos) < 1e-6) {
+                    if (pi < parent.engLevel.size() && i < d.engLevel.size()) d.engLevel[i] = parent.engLevel[pi];
+                    if (pi < parent.jetMode.size() && i < d.jetMode.size()) d.jetMode[i] = parent.jetMode[pi];
+                    break;
+                }
+            }
+        }
         d.id = nextId++;
         vessels.push_back(std::move(d));
     }
@@ -3698,6 +3751,21 @@ bool World::undock(Vessel& v, int port) {
     if (partner >= 0 && leaves[partner]) sepDir = v.q.rotate(v.comps[port].rot().toMat() * Vec3d{0, 0, 1});
     Vec3d oldCom = v.mp.com;
     Vessel host = v;
+    // Copy deployed hardware & animation states BEFORE setupVessel so undocked modules never snap retracted
+    nv.solarDeployed = v.solarDeployed;
+    nv.solarT = v.solarT;
+    nv.legsDeployed = v.legsDeployed;
+    nv.legsT = v.legsT;
+    nv.sailDeployed = v.sailDeployed;
+    nv.sailT = v.sailT;
+    nv.bayOpen = v.bayOpen;
+    nv.bayT = v.bayT;
+    nv.chuteDeployed = v.chuteDeployed;
+    nv.chuteCut = v.chuteCut;
+    nv.chuteOpen = v.chuteOpen;
+    nv.chuteT = v.chuteT;
+    nv.flapStage = v.flapStage;
+    nv.flapPos = v.flapPos;
     setupVessel(nv, false);
     nv.ref = v.ref;
     nv.q = v.q;
@@ -3711,7 +3779,6 @@ bool World::undock(Vessel& v, int port) {
     nv.ignited = false;
     nv.sas = SAS::Stability;
     nv.rcs = v.rcs;
-    nv.solarDeployed = v.solarDeployed;
     nv.launchTime = t;
     nv.earthLaunch = v.earthLaunch; // (both parts keep what the joint vessel did)
     nv.cheated = v.cheated;

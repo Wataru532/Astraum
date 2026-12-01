@@ -134,6 +134,9 @@ void drawBodyCap(const Universe& U, int body, const Vec3d& camRel, const Mat3d& 
 // Independent animated 3D cloud deck for bodies with dense atmospheres (Earth, Venus, Titan)
 void drawCloudLayer(const Universe& U, int body, const Vec3d& center, double radiusUnits, const Mat3d& rot,
                     const Vec3d& sunDir, double camAltMeters, float lightScale);
+// Analytical overhead sky cloud dome for low altitudes (smooth fade through cloud deck, zero mesh sagitta pop)
+void drawSkyClouds(const Universe& U, int body, const Vec3d& camRel, const Vec3d& fwd, const Vec3d& up,
+                   float fovyDeg, const Mat3d& rot, const Vec3d& sunDir, float lightScale);
 // Procedural deterministic ground rocks / boulders around the camera on solid bodies
 void drawGroundScatter(const Universe& U, int body, const Vec3d& camRel, const Mat3d& rot, const Vec3d& sunDir,
                        float light, float ambient, double camAboveGround, const Vec3d* avoidPos, const double* avoidRad, int avoidN);

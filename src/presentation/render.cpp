@@ -6445,10 +6445,86 @@ void main() {
     finalColor = vec4(col, clamp(a, 0.0, 0.92));
 }
 )";
-Shader g_cloudSh{};
+Shader g_cloudSh{}, g_skyCloudSh{};
 Material g_cloudMat{};
 int g_clSun = -1, g_clRot = -1, g_clCol = -1, g_clTime = -1, g_clOp = -1, g_clCov = -1, g_clLs = -1;
-bool g_cloudFail = false;
+int g_scRes = -1, g_scFwd = -1, g_scRight = -1, g_scUp = -1, g_scTanY = -1, g_scAspect = -1;
+int g_scCamC = -1, g_scRkm = -1, g_scRcl = -1, g_scRotT = -1, g_scSun = -1, g_scCol = -1, g_scTime = -1, g_scOp = -1, g_scCov = -1, g_scLs = -1;
+bool g_cloudFail = false, g_skyCloudFail = false;
+
+const char* SKY_CLOUD_FS = R"(#version 330
+uniform vec2 res;
+uniform vec3 cFwd, cRight, cUp;
+uniform float tanY, aspect;
+uniform vec3 camC;       // camera position relative to body centre [km]
+uniform float Rkm;       // body radius [km]
+uniform float Rcl;       // cloud shell radius [km]
+uniform mat4 bodyRotT;   // world -> body-fixed rotation
+uniform vec3 sunDir;
+uniform vec3 cloudCol;
+uniform float time, opacity, cover, lightScale;
+out vec4 finalColor;
+float shash(vec3 p) {
+    p = fract(p * vec3(443.8975, 397.2973, 491.1871));
+    p += dot(p.zxy, p.yxz + 19.19);
+    return fract(p.x * p.y * p.z);
+}
+float snoise(vec3 p) {
+    vec3 i = floor(p), f = fract(p);
+    f = f * f * (3.0 - 2.0 * f);
+    float n000 = shash(i), n100 = shash(i + vec3(1, 0, 0)), n010 = shash(i + vec3(0, 1, 0)), n110 = shash(i + vec3(1, 1, 0));
+    float n001 = shash(i + vec3(0, 0, 1)), n101 = shash(i + vec3(1, 0, 1)), n011 = shash(i + vec3(0, 1, 1)), n111 = shash(i + vec3(1, 1, 1));
+    return mix(mix(mix(n000, n100, f.x), mix(n010, n110, f.x), f.y), mix(mix(n001, n101, f.x), mix(n011, n111, f.x), f.y), f.z);
+}
+float sfbm(vec3 p) {
+    float s = 0.0, a = 0.5;
+    for (int k = 0; k < 5; k++) { s += a * snoise(p); p = p * 2.07 + vec3(3.1, 7.4, 2.9); a *= 0.5; }
+    return s;
+}
+void main() {
+    vec2 ndc = gl_FragCoord.xy / res * 2.0 - 1.0;
+    vec3 rd = normalize(cFwd + ndc.x * tanY * aspect * cRight + ndc.y * tanY * cUp);
+    vec3 up = normalize(camC);
+    float elev = dot(rd, up);
+    // Analytical intersection with the overhead cloud sphere (exact math, zero mesh sagitta)
+    float b = dot(camC, rd);
+    float c = dot(camC, camC) - Rcl * Rcl;
+    float disc = b * b - c;
+    if (disc <= 0.0) discard;
+    float tHit = -b + sqrt(disc);
+    if (tHit <= 0.0) discard;
+    // Skip rays that hit the planet ground below the horizon
+    float cg = dot(camC, camC) - Rkm * Rkm;
+    float dg = b * b - cg;
+    if (dg > 0.0 && (-b - sqrt(dg)) > 0.0) discard;
+    float horizFade = smoothstep(0.03, 0.24, elev);
+    if (horizFade <= 0.005) discard;
+    vec3 P = camC + rd * tHit;
+    vec3 nw = normalize(P);
+    vec3 d = normalize(mat3(bodyRotT) * nw);
+    // Fine local sky-scale cloud pattern drifting smoothly overhead
+    float drift = time * 0.0018;
+    float cd = cos(drift), sd = sin(drift);
+    vec3 dp = vec3(d.x * cd - d.y * sd, d.x * sd + d.y * cd, d.z);
+    // Blend planetary weather fronts with finer cumulus-scale detail visible from below
+    float front = sfbm(dp * 6.5);
+    float detail = sfbm(dp * 42.0 + vec3(front * 1.4, -front * 1.1, front * 0.8));
+    float density = smoothstep(cover - 0.14, cover + 0.34, front * 0.45 + detail * 0.55);
+    if (density < 0.01) discard;
+    float nl = dot(nw, sunDir);
+    float day = smoothstep(-0.14, 0.24, nl);
+    float twi = exp(-pow((nl + 0.02) / 0.11, 2.0));
+    vec3 lit = cloudCol * (0.34 + 0.78 * max(nl, 0.0)) * lightScale;
+    lit += vec3(1.0, 0.46, 0.20) * twi * 0.52 * lightScale;
+    float fwd = pow(max(dot(rd, sunDir), 0.0), 5.0);
+    lit += cloudCol * fwd * (1.0 - density * 0.45) * day * 0.28;
+    vec3 nightCol = cloudCol * vec3(0.014, 0.020, 0.034);
+    vec3 col = mix(nightCol, lit, day);
+    // Night clouds stay faint so stars shine cleanly through
+    float a = density * opacity * horizFade * (0.14 + 0.86 * day);
+    finalColor = vec4(col, clamp(a, 0.0, 0.80));
+}
+)";
 
 bool ensureCloudShader() {
     if (g_cloudFail) return false;
@@ -6465,6 +6541,29 @@ bool ensureCloudShader() {
     g_clLs = GetShaderLocation(g_cloudSh, "lightScale");
     g_cloudMat = LoadMaterialDefault();
     g_cloudMat.shader = g_cloudSh;
+    return true;
+}
+bool ensureSkyCloudShader() {
+    if (g_skyCloudFail) return false;
+    if (shaderOk(g_skyCloudSh)) return true;
+    g_skyCloudSh = LoadShaderFromMemory(nullptr, SKY_CLOUD_FS);
+    if (!shaderOk(g_skyCloudSh)) { g_skyCloudFail = true; return false; }
+    g_scRes = GetShaderLocation(g_skyCloudSh, "res");
+    g_scFwd = GetShaderLocation(g_skyCloudSh, "cFwd");
+    g_scRight = GetShaderLocation(g_skyCloudSh, "cRight");
+    g_scUp = GetShaderLocation(g_skyCloudSh, "cUp");
+    g_scTanY = GetShaderLocation(g_skyCloudSh, "tanY");
+    g_scAspect = GetShaderLocation(g_skyCloudSh, "aspect");
+    g_scCamC = GetShaderLocation(g_skyCloudSh, "camC");
+    g_scRkm = GetShaderLocation(g_skyCloudSh, "Rkm");
+    g_scRcl = GetShaderLocation(g_skyCloudSh, "Rcl");
+    g_scRotT = GetShaderLocation(g_skyCloudSh, "bodyRotT");
+    g_scSun = GetShaderLocation(g_skyCloudSh, "sunDir");
+    g_scCol = GetShaderLocation(g_skyCloudSh, "cloudCol");
+    g_scTime = GetShaderLocation(g_skyCloudSh, "time");
+    g_scOp = GetShaderLocation(g_skyCloudSh, "opacity");
+    g_scCov = GetShaderLocation(g_skyCloudSh, "cover");
+    g_scLs = GetShaderLocation(g_skyCloudSh, "lightScale");
     return true;
 }
 
@@ -6600,14 +6699,17 @@ void drawCloudLayer(const Universe& U, int body, const Vec3d& center, double rad
     if (!ensureCloudShader()) return;
 
     double cloudAlt = isEarth ? 9200.0 : isVenus ? 54000.0 : 42000.0;
+    // Keep the 3D sphereMesh strictly above its chord sagitta (~0.00065*R + 3.5 km) so the camera NEVER
+    // pierces a giant flat polygon triangle during ascent (which caused an abrupt sky-colour snap around 8 km).
+    // Below cloudAlt, analytical overhead sky clouds are rendered seamlessly by drawSkyClouds().
+    double sagitta = b.radius * 0.00065 + 3500.0;
+    double tFade = std::clamp((camAltMeters - (cloudAlt + sagitta)) / 22000.0, 0.0, 1.0);
+    float altFade = (float)(tFade * tFade * (3.0 - 2.0 * tFade));
+    if (altFade <= 0.005f) return;
+
     double scale = radiusUnits / std::max(b.radius, 1.0);
     double rCloud = radiusUnits + cloudAlt * scale;
-    // Smoothly fade when passing directly through the cloud shell (±1.8 km) so there is never a hard clipping seam
-    double distFromDeck = std::fabs(camAltMeters - cloudAlt);
-    float altFade = (float)std::clamp((distFromDeck - 450.0) / 1800.0, 0.0, 1.0);
-    if (altFade <= 0.01f) return;
-    // When looking up from low altitude on Earth, keep scattered overhead clouds subtle and natural
-    float baseOp = isEarth ? (camAltMeters < cloudAlt ? 0.50f : 0.78f) : (isVenus ? 0.84f : 0.64f);
+    float baseOp = isEarth ? 0.78f : (isVenus ? 0.84f : 0.64f);
     float cover = isEarth ? 0.49f : (isVenus ? 0.24f : 0.34f);
     Vector3 col = isEarth ? Vector3{0.97f, 0.98f, 1.00f} : (isVenus ? Vector3{0.95f, 0.88f, 0.72f} : Vector3{0.86f, 0.68f, 0.42f});
 
@@ -6625,6 +6727,53 @@ void drawCloudLayer(const Universe& U, int body, const Vec3d& center, double rad
     DrawMesh(sphereMesh, g_cloudMat, toMatrix(rot, center, rCloud, rCloud, rCloud));
     rlEnableBackfaceCulling();
     rlEnableDepthMask();
+    EndBlendMode();
+}
+
+void drawSkyClouds(const Universe& U, int body, const Vec3d& camRel, const Vec3d& fwd, const Vec3d& up,
+                   float fovyDeg, const Mat3d& rot, const Vec3d& sunDir, float lightScale) {
+    if (g_shadowPass) return;
+    const Body& b = U.bodies[body];
+    if (b.isStar || b.gasGiant || b.atmTop <= 0) return;
+    bool isEarth = (b.surf == Surf::Earth);
+    bool isVenus = (b.name == "Venus");
+    bool isTitan = (b.name == "Titan");
+    if (!isEarth && !isVenus && !isTitan) return;
+    double cloudAlt = isEarth ? 9200.0 : isVenus ? 54000.0 : 42000.0;
+    double camAlt = len(camRel) - b.radius;
+    // Smoothly fade overhead clouds out well before reaching cloudAlt (cubic smoothstep: zero discontinuity)
+    double tFade = std::clamp((cloudAlt * 0.96 - camAlt) / (cloudAlt * 0.54), 0.0, 1.0);
+    float altFade = (float)(tFade * tFade * (3.0 - 2.0 * tFade));
+    if (altFade <= 0.005f) return;
+    if (!ensureSkyCloudShader()) return;
+
+    float baseOp = isEarth ? 0.52f : (isVenus ? 0.78f : 0.60f);
+    float cover = isEarth ? 0.49f : (isVenus ? 0.24f : 0.34f);
+    Vector3 col = isEarth ? Vector3{0.97f, 0.98f, 1.00f} : (isVenus ? Vector3{0.95f, 0.88f, 0.72f} : Vector3{0.86f, 0.68f, 0.42f});
+
+    Vector2 res{(float)GetRenderWidth(), (float)GetRenderHeight()};
+    Vec3d f = norm(fwd), r = norm(cross(f, up)), u = cross(r, f);
+    SetShaderValue(g_skyCloudSh, g_scRes, &res, SHADER_UNIFORM_VEC2);
+    setV3(g_skyCloudSh, g_scFwd, f);
+    setV3(g_skyCloudSh, g_scRight, r);
+    setV3(g_skyCloudSh, g_scUp, u);
+    setF(g_skyCloudSh, g_scTanY, (float)std::tan(fovyDeg * 0.5 * DEG));
+    setF(g_skyCloudSh, g_scAspect, res.x / std::max(res.y, 1.0f));
+    setV3(g_skyCloudSh, g_scCamC, camRel * 0.001);
+    setF(g_skyCloudSh, g_scRkm, (float)(b.radius * 0.001));
+    setF(g_skyCloudSh, g_scRcl, (float)((b.radius + cloudAlt) * 0.001));
+    SetShaderValueMatrix(g_skyCloudSh, g_scRotT, toMatrix(rot.T()));
+    setV3(g_skyCloudSh, g_scSun, norm(sunDir));
+    setV3(g_skyCloudSh, g_scCol, col);
+    setF(g_skyCloudSh, g_scTime, (float)g_seaT);
+    setF(g_skyCloudSh, g_scOp, baseOp * altFade);
+    setF(g_skyCloudSh, g_scCov, cover);
+    setF(g_skyCloudSh, g_scLs, lightScale);
+
+    BeginBlendMode(BLEND_ALPHA);
+    BeginShaderMode(g_skyCloudSh);
+    DrawRectangle(0, 0, 100000, 100000, WHITE);
+    EndShaderMode();
     EndBlendMode();
 }
 
@@ -6746,6 +6895,7 @@ void shutdownExtra() {
     if (shaderOk(g_shBlur)) { UnloadShader(g_shBlur); g_shBlur = {}; }
     if (shaderOk(g_shComp)) { UnloadShader(g_shComp); g_shComp = {}; }
     if (shaderOk(g_cloudSh)) { UnloadShader(g_cloudSh); g_cloudSh = {}; }
+    if (shaderOk(g_skyCloudSh)) { UnloadShader(g_skyCloudSh); g_skyCloudSh = {}; }
     if (g_smokeTex.id) { UnloadTexture(g_smokeTex); g_smokeTex = {}; }
     if (g_rockMesh.vaoId) { UnloadMesh(g_rockMesh); g_rockMesh = {}; }
     if (shaderOk(g_depthSh)) { UnloadShader(g_depthSh); g_depthSh = {}; }
