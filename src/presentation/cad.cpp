@@ -521,9 +521,12 @@ std::vector<PaletteItem> paletteItems(int cat) {
         case PK::Jet: f = Func::Jet; break;
         case PK::Wheel: f = Func::Wheel; break;
         case PK::Docking: f = Func::Docking; break;
+        case PK::Antenna:
+        case PK::GridFin: f = Func::Structure; break;
         default: continue;
         }
-        int group = (f == Func::Engine || f == Func::Rotor || f == Func::Jet) ? 2 : (f == Func::Command || f == Func::CMG || f == Func::RCS) ? 1 : 3;
+        int group = (f == Func::Engine || f == Func::Rotor || f == Func::Jet) ? 2
+                  : (f == Func::Command || f == Func::CMG || f == Func::RCS || d.kind == PK::GridFin) ? 1 : 3;
         if (d.cat == Cat::Aircraft) group = 4; // rotors, jets, the rocket-plane engine, gear and rover wheels
         if (group != cat) continue;
         v.push_back({d.name, funcName(f), [f, i] { return makeComponent(f, i); },

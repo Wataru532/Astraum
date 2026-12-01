@@ -524,6 +524,15 @@ void settingsModal(App& app) {
                 savePrefs(app);
             }
         }
+        // HDR bloom + auto-exposure eye adaptation
+        y += 10;
+        bool hb = app.hdrBloom;
+        if (toggle({rx, y, colW, 32}, "HDR bloom & auto-exposure", hb)) {
+            app.hdrBloom = gfx::setHdrBloom(hb) && hb;
+            savePrefs(app);
+        }
+        y = wrap("Soft highlight bloom around engine plumes, sun glints, floodlights and entry plasma, with automatic exposure between bright dayside and dark space.",
+                 rx, y + 36, colW, 13, col::faint) + 4;
     }
     // ---- about: version, data credits and the licences of the libraries
     y += 22;

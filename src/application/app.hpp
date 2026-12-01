@@ -55,6 +55,7 @@ struct App {
     int shadowQuality = 1;        // shadow map 0: 2048 px, 1: 4096 px
     bool craftTextures = false;   // Beta: realistic 2048 px PBR craft textures, Earthshine IBL & exterior hardware detail
     int craftTexQuality = 1;      // craft texture resolution 0: 1024 px, 1: 2048 px
+    bool hdrBloom = true;         // HDR bloom + auto-exposure eye adaptation in flight view
     int fpsLimit = 1;       // index into FPS_LIMITS (0 = match the display)
     bool showFps = false;   // compact frame-rate overlay (Settings)
     bool debugOpen = false; // F3 debug screen (this session)

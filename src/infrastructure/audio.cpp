@@ -277,8 +277,9 @@ float eventGain(Ev e) {
 // ---------------------------------------------------------------- continuous mix (audio thread)
 struct MixState {
     Rng r;
-    LowPass eng1, eng2, engVac, wLo, wHi, rcsLp, rcsTop, brown;
-    float engine = 0, vacuum = 0, crackle = 0, wind = 0, speed = 0, rcs = 0, crk = 0;
+    LowPass eng1, eng2, engVac, wLo, wHi, rcsLp, rcsTop, brown, sub, crkLp;
+    float engine = 0, vacuum = 0, crackle = 0, wind = 0, speed = 0, rcs = 0;
+    float crk = 0, crkSign = 1.0f, crkCluster = 0, hullPhase = 0;
 } g_mix;
 
 void mixCallback(void* buffer, unsigned int frames) {
@@ -296,14 +297,30 @@ void mixCallback(void* buffer, unsigned int frames) {
         float s = 0;
         if (m.engine > 1e-4f) {
             float n = m.r.next();
-            // roar in air, muffled low rumble through the structure in vacuum
-            float fc = 1100.0f - 900.0f * m.vacuum;
-            float roar = m.engVac.run(m.eng2.run(m.eng1.run(n, fc), fc * 0.8f), fc) * 1.6f;
-            float rumble = m.brown.run(n, 90);
-            if (m.r.next() > 0.9985f - 0.002f * m.crackle) m.crk = 1;
-            m.crk *= 0.985f;
-            float crk = m.crk * m.r.next() * m.crackle * (1 - m.vacuum);
-            s += m.engine * ((2.2f * roar + 3.0f * rumble) * (1.0f - 0.7f * m.vacuum) + 0.35f * crk);
+            float atm = std::clamp(1.0f - m.vacuum, 0.0f, 1.0f);
+            // Pressure-coupled rocket roar: broad thunderous spectrum in dense air (~1.6 kHz), smoothly
+            // low-pass attenuated down to deeply muffled structure-borne hull vibration (~120 Hz) in vacuum.
+            float fc = 125.0f + 1480.0f * atm * atm;
+            float roar = m.engVac.run(m.eng2.run(m.eng1.run(n, fc), fc * 0.78f), fc) * 1.65f;
+            float rumble = m.brown.run(n, 72.0f + 48.0f * atm);
+            float subBass = m.sub.run(n, 38.0f);
+            // Authentic asymmetric rocket shockwave crackle (sharp supersonic Mach-wave spikes clustered in bursts)
+            if (m.r.next() > 0.9994f - 0.0012f * m.crackle) m.crkCluster = 1.0f;
+            m.crkCluster *= 0.9982f;
+            float crkRate = 0.9988f - 0.0045f * m.crackle * (0.35f + 0.65f * m.crkCluster);
+            if (m.r.next() > crkRate) {
+                m.crk = 0.65f + 0.55f * std::fabs(m.r.next());
+                m.crkSign = (m.r.next() > -0.35f) ? 1.0f : -0.55f; // asymmetric positive pressure shock spike
+            }
+            m.crk *= 0.962f;
+            float crkWave = m.crkLp.run(m.crk * m.crkSign * (0.55f + 0.45f * m.r.next()), 2800.0f + 1600.0f * atm);
+            float crkAmt = crkWave * m.crackle * atm * atm;
+            // Subtle structure-borne mechanical hum audible inside vacuum when air sound fades away
+            m.hullPhase += 6.2831853f * 54.0f / SR;
+            if (m.hullPhase > 6.2831853f) m.hullPhase -= 6.2831853f;
+            float hull = (std::sin(m.hullPhase) * 0.6f + std::sin(m.hullPhase * 2.02f) * 0.25f) * (0.04f + 0.08f * m.vacuum);
+            float airMix = 0.24f + 0.76f * std::sqrt(atm);
+            s += m.engine * ((2.1f * roar + 2.8f * rumble + 2.2f * subBass) * airMix + 0.75f * crkAmt + hull);
         }
         if (m.wind > 1e-4f) {
             float n = m.r.next();

@@ -348,7 +348,7 @@ std::vector<Craft> builtinCrafts() {
         c.comps.push_back(loft("Cabin", {1.7, 1.75, 3.5}, {0, 0.35, 1.25}, FWD_Y, 0.42, 0.28, 0.6, 0.12, 0.85, 0.4, 330, body));
         {
             Component gl = loft("Glazed nose", {1.6, 1.55, 1.7}, {0, 1.33, 1.33}, FWD_Y, 0.6, 0.05, 1.0, 0, 0.9, 0.3, 30, glass);
-            gl.material = MATERIAL_COUNT - 1; // (glass: see-through, reflecting)
+            gl.material = MAT_GLASS; // (glass: see-through, reflecting)
             c.comps.push_back(gl);
         }
         c.comps.push_back(loft("Engine and gearbox fairing", {1.05, 0.7, 2.7}, {0, -0.3, 2.05}, FWD_Y, 0.38, 0.42, 0.35, 0.1, 0.7, 0.5, 110, light));
@@ -486,7 +486,7 @@ std::vector<Craft> builtinCrafts() {
         c.comps.push_back(loft("Radome", {0.5, 0.52, 1.1}, {0, 0.1, 5.47}, {}, 0.6, 0.04, 1.0, 0, 0.1, 0, 40, white));
         {
             Component cn = loft("Canopy", {0.74, 0.66, 3.3}, {0, 0.62, 2.95}, {}, 0.46, 0.44, 0.08, -0.2, 0.55, 0.1, 30, glass);
-            cn.material = MATERIAL_COUNT - 1; // (acrylic: the crew is seen through it)
+            cn.material = MAT_GLASS; // (acrylic: the crew is seen through it)
             c.comps.push_back(cn);
             // tandem crew under the canopy: ejection seats, helmets, the instrument coamings (the rear seat raised)
             const Rgba8 seatC{46, 50, 56, 255}, helmet{232, 232, 226, 255}, visor{30, 30, 34, 255};

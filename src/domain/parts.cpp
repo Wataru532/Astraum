@@ -408,6 +408,22 @@ void PartCatalog::init() {
         d.color = {170, 170, 176, 255};
         defs.push_back(d);
     }
+    {
+        // High-gain parabolic dish antenna (Cassini / Voyager / MRO class): 2.2 m composite dish + tripod feed horn
+        PartDef d = mk("hga_dish", "High-Gain Dish HGA-2.2", Cat::Utility, PK::Antenna);
+        d.radial = true; d.diam = 2.2; d.length = 0.75; d.dryMass = 42; d.drawW = 25;
+        d.desc = "2.2 m parabolic high-gain deep-space dish antenna with tripod feed horn and subreflector (radial). Draws 25 W.";
+        d.color = {236, 238, 242, 255};
+        defs.push_back(d);
+    }
+    {
+        // Forged titanium lattice aerodynamic grid fin (Falcon 9 / Super Heavy class): high supersonic drag & stability
+        PartDef d = mk("grid_fin", "Titanium Grid Fin GF-1", Cat::Control, PK::GridFin);
+        d.radial = true; d.diam = 1.6; d.length = 1.9; d.dryMass = 180;
+        d.desc = "Forged titanium lattice aerodynamic grid fin for reusable booster re-entry stability and braking (radial).";
+        d.color = {96, 100, 108, 255};
+        defs.push_back(d);
+    }
     for (auto s : {std::make_tuple("sail_s", "Solar Sail SS-100", 100.0, 5.0),
                    std::make_tuple("sail_m", "Solar Sail SS-10K", 10000.0, 120.0),
                    std::make_tuple("sail_l", "Solar Sail SS-1M", 1.0e6, 3500.0)}) {

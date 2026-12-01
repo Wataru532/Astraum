@@ -27,6 +27,9 @@ struct Substance {
 };
 extern const Substance MATERIALS[];
 extern const int MATERIAL_COUNT;
+constexpr int MAT_GLASS = 8;
+constexpr int MAT_GOLD_MLI = 9;
+constexpr int MAT_SILVER_MLI = 10;
 
 struct Component {
     std::string name = "Component";

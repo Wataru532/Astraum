@@ -736,6 +736,7 @@ uniform int craftTexOn;
 uniform float craftTintMix;
 uniform float craftNormScale;
 uniform int craftTriplanar;
+uniform int hdrPass;
 // windows drawn into the surfaces (flush panes with their frames): world -> window frame (metres, z out of the hull),
 // half width at the lower edge, half height, upper / lower width, frame width; the frame colour
 uniform int nWin;
@@ -819,21 +820,40 @@ vec3 perturbNormalUV(vec3 N, vec3 pos, vec2 uv, vec3 mapN, float scale) {
     n.xy *= scale;
     return normalize(TBN * n);
 }
-void sampleCraftPbr(vec3 Ng, vec3 pos, vec2 uv, vec3 q3, int tri, float nScale, out vec3 alb, out vec3 Nw, out vec3 orm) {
+void sampleCraftPbr(vec3 Ng, vec3 pos, vec2 uv, vec3 q3, int tri, float nScale, float camDist,
+                    out vec3 alb, out vec3 Nw, out vec3 orm, out float lostNormalVar) {
+    float uvFoot;
     if (tri == 0) {
-        alb = texture(texture0, uv).rgb;
+        vec2 duv = max(abs(dFdx(uv)), abs(dFdy(uv)));
+        uvFoot = length(duv);
+    } else {
+        vec3 dq = max(abs(dFdx(q3)), abs(dFdy(q3)));
+        uvFoot = length(dq);
+    }
+    // Distance & footprint-coupled normal attenuation: smoothly flattens sub-pixel detail into physical roughness
+    float distAtten = 1.0 / (1.0 + uvFoot * 8.5 + camDist * 0.0085);
+    float effScale = nScale * mix(0.18, 1.0, distAtten);
+    // Macro/micro fade: at distance blend toward coarse mip macro average so large panels & sheen read cleanly
+    float macroFade = clamp(smoothstep(18.0, 145.0, camDist) * 0.52 + smoothstep(0.012, 0.12, uvFoot) * 0.48, 0.0, 0.65);
+    lostNormalVar = (1.0 - distAtten) * nScale * 0.28;
+    if (tri == 0) {
+        vec3 albFine = texture(texture0, uv).rgb;
+        vec3 albMacro = textureLod(texture0, uv, 4.5).rgb;
+        alb = mix(albFine, albMacro, macroFade);
         vec3 mn = texture(mapNormal, uv).rgb;
         orm = texture(mapORM, uv).rgb;
-        Nw = perturbNormalUV(Ng, pos, uv, mn, nScale);
+        Nw = perturbNormalUV(Ng, pos, uv, mn, effScale);
     } else {
         vec3 an = pow(abs(normalize(vNo)), vec3(6.0));
         an /= an.x + an.y + an.z + 1e-5;
         vec2 ux = q3.yz, uy = q3.xz, uz = q3.xy;
-        alb = texture(texture0, ux).rgb * an.x + texture(texture0, uy).rgb * an.y + texture(texture0, uz).rgb * an.z;
+        vec3 albFine = texture(texture0, ux).rgb * an.x + texture(texture0, uy).rgb * an.y + texture(texture0, uz).rgb * an.z;
+        vec3 albMacro = textureLod(texture0, ux, 4.5).rgb * an.x + textureLod(texture0, uy, 4.5).rgb * an.y + textureLod(texture0, uz, 4.5).rgb * an.z;
+        alb = mix(albFine, albMacro, macroFade);
         orm = texture(mapORM, ux).rgb * an.x + texture(mapORM, uy).rgb * an.y + texture(mapORM, uz).rgb * an.z;
-        vec3 nx = perturbNormalUV(Ng, pos, ux, texture(mapNormal, ux).rgb, nScale);
-        vec3 ny = perturbNormalUV(Ng, pos, uy, texture(mapNormal, uy).rgb, nScale);
-        vec3 nz = perturbNormalUV(Ng, pos, uz, texture(mapNormal, uz).rgb, nScale);
+        vec3 nx = perturbNormalUV(Ng, pos, ux, texture(mapNormal, ux).rgb, effScale);
+        vec3 ny = perturbNormalUV(Ng, pos, uy, texture(mapNormal, uy).rgb, effScale);
+        vec3 nz = perturbNormalUV(Ng, pos, uz, texture(mapNormal, uz).rgb, effScale);
         Nw = normalize(nx * an.x + ny * an.y + nz * an.z);
     }
 }
@@ -875,11 +895,14 @@ void main() {
     vec3 Ng = normalize(vN);
     if (!gl_FrontFacing) Ng = -Ng;
     vec3 N = Ng;
-    vec3 V = normalize(camPos - vW);
-    vec2 m = vUV * uvScale;
+    vec3 toCam = camPos - vW;
+    float camDist = length(toCam);
+    vec3 V = toCam / max(camDist, 1e-5);
+    bool isFlatCap = abs(vNo.z) > 0.985 && shapeK == 0 && finish != 4 && finish != 5;
+    vec2 m = isFlatCap ? vP.xy : (vUV * uvScale);
     vec3 base = colDiffuse.rgb;
     float ks = 0.22, sh = 36.0, metal = 0.0, envK = 0.06;
-    float craftAO = 1.0, craftRough = -1.0;
+    float craftAO = 1.0, craftRough = -1.0, lostNVar = 0.0;
     if (craftTexOn == 1 && finish <= 10) {
         vec2 uvT = m / max(texM, 0.01);
         vec3 q3 = vP / max(texM, 0.01);
@@ -895,28 +918,33 @@ void main() {
                 ks = 0.12; sh = 16.0; envK = 0.05;
             } else if (dn < -0.2 || lum < 0.4) {
                 vec3 alb, Nw, orm;
-                sampleCraftPbr(Ng, vW, uvT, q3, 1, craftNormScale, alb, Nw, orm);
+                sampleCraftPbr(Ng, vW, uvT, q3, 1, craftNormScale, camDist, alb, Nw, orm, lostNVar);
                 base = alb * 0.72;
                 N = Nw;
                 craftAO = orm.r; craftRough = orm.g; metal = orm.b;
                 ks = 0.09; sh = 18.0; envK = 0.03;
             } else {
-                float st = max(seam(q.x, 0.045, 0.0020), seam(q.y, 0.045, 0.0020));
+                // AFRSI quilted blankets: anti-aliased stitches fade smoothly before creating checkerboard moire
+                float stitchVis = fine(q.x * 140.0) * fine(q.y * 140.0) * (1.0 - smoothstep(10.0, 48.0, camDist));
+                float st = max(seam(q.x, 0.045, 0.0020), seam(q.y, 0.045, 0.0020)) * stitchVis;
                 float pnl = max(seam(q.x, 0.91, 0.009), seam(q.y, 0.76, 0.009));
                 vec2 cell = floor(q / vec2(0.91, 0.76));
                 float grime = fbm(q * 0.85);
-                base *= (0.95 + 0.05 * h21(cell)) * (1.0 - 0.08 * st - 0.16 * pnl) * (0.94 + 0.08 * grime);
-                vec3 mn = vec3(0.5 + (sin(q.x * 140.0) * 0.09), 0.5 + (sin(q.y * 140.0) * 0.09), 0.98);
-                N = perturbNormalUV(Ng, vW, q, mn, 0.45);
-                craftAO = 1.0 - 0.25 * pnl - 0.08 * st;
-                craftRough = clamp(0.60 + 0.18 * (1.0 - grime) + 0.12 * pnl, 0.48, 0.90);
+                base *= (0.95 + 0.05 * h21(cell)) * (1.0 - 0.06 * st - 0.14 * pnl) * (0.94 + 0.08 * grime);
+                if (stitchVis > 0.01) {
+                    vec3 mn = vec3(0.5 + (sin(q.x * 140.0) * 0.045 * stitchVis), 0.5 + (sin(q.y * 140.0) * 0.045 * stitchVis), 0.995);
+                    N = perturbNormalUV(Ng, vW, q, mn, 0.26 * stitchVis);
+                }
+                craftAO = 1.0 - 0.22 * pnl - 0.06 * st;
+                craftRough = clamp(0.62 + 0.16 * (1.0 - grime) + 0.12 * pnl, 0.50, 0.92);
                 metal = 0.02;
                 ks = 0.06; sh = 10.0; envK = 0.03;
             }
         } else {
             vec2 uSample = (finish == 4) ? vec2(vUV.x * 1.0, vUV.y * 1.0) : uvT;
+            int useTri = isFlatCap ? 0 : craftTriplanar;
             vec3 alb, Nw, orm;
-            sampleCraftPbr(Ng, vW, uSample, q3, craftTriplanar, craftNormScale, alb, Nw, orm);
+            sampleCraftPbr(Ng, vW, uSample, q3, useTri, craftNormScale, camDist, alb, Nw, orm, lostNVar);
             if (finish == 5) {
                 float nv = max(dot(Nw, V), 0.0);
                 float blueMask = clamp((alb.b - alb.r) * 2.2, 0.0, 1.0);
@@ -1053,8 +1081,11 @@ void main() {
 #ifdef PBR
     {
         // Cook-Torrance: GGX distribution, Smith-Schlick geometry, Schlick Fresnel; energy-conserving diffuse;
-        // the sky and the ground as a (roughness-blurred) environment; sunlight coloured by the air (sunTint)
+        // Specular AA (Kaplanyan/Toksvig variance -> physical roughness increase) eliminates distance sparkle.
         float rough = craftRough >= 0.0 ? clamp(craftRough, 0.05, 1.0) : clamp(sqrt(2.0 / (sh + 2.0)) * 1.15, 0.05, 1.0);
+        vec3 dndx = dFdx(N), dndy = dFdy(N);
+        float nVar = clamp(dot(dndx, dndx) + dot(dndy, dndy), 0.0, 1.0);
+        rough = sqrt(clamp(rough * rough + min(0.32, nVar * 0.60 + lostNVar * lostNVar), 0.0025, 1.0));
         float a = rough * rough, a2 = a * a;
         vec3 F0 = mix(vec3(0.04), base, metal);
         float NV = max(dot(N, V), 1e-4);
@@ -1089,12 +1120,12 @@ void main() {
             float specAO = clamp(pow(NV + craftAO, exp2(-16.0 * rough - 1.0)) - 1.0 + craftAO, 0.0, 1.0);
             float envMul = mix(0.65, 1.25, metal) * (inSpace ? 0.95 : 0.72);
             c += (1.0 - Fa) * (1.0 - metal) * base * diffEnv * craftAO + Fa * envR * envMul * specAO;
-            c += base * emissive;
+            c += base * emissive * (hdrPass == 1 ? 2.4 : 1.0);
         } else {
             vec3 envR = mix(envGround, envSky, smoothstep(-0.2 - rough, 0.3 + rough, dot(Rr, envUp)));
             envR = mix(envR, irr, rough);
             c += (1.0 - Fa) * (1.0 - metal) * base * irr * ambient * 1.4 + Fa * envR * (0.25 + ambient);
-            c += base * emissive;
+            c += base * emissive * (hdrPass == 1 ? 2.2 : 1.0);
         }
         for (int i = 0; i < 4; i++) {
             if (i >= nSpots) break;
@@ -1107,24 +1138,28 @@ void main() {
             c += base * (1.0 - metal) * nl * spotCol * (cone * att) + F0 * nl * spotCol * (cone * att) * 0.5;
         }
         if (gMask > 0.0) c = mix(c, glassColor(Ng, V, lightDir, lightI * vis, sunTint), gMask);
-        if (craftTexOn == 1) c = acesFilm(c * 0.92);
+        if (craftTexOn == 1 && hdrPass == 0) c = acesFilm(c * 0.92);
         finalColor = vec4(c, alphaOut);
         return;
     }
 #endif
     float diff = max(dot(N, lightDir), 0.0) * lightI;
     vec3 H = normalize(lightDir + V);
-    float spec = pow(max(dot(N, H), 0.0), sh) * ks * lightI * (0.5 + sh / 80.0);
+    vec3 dndxS = dFdx(N), dndyS = dFdy(N);
+    float nVarS = clamp(dot(dndxS, dndxS) + dot(dndyS, dndyS), 0.0, 1.0);
+    float shAA = sh / (1.0 + (nVarS * 1.8 + lostNVar * lostNVar * 3.0) * sh * 0.25);
+    float spec = pow(max(dot(N, H), 0.0), shAA) * ks * lightI * (0.5 + shAA / 80.0);
     vec3 specCol = mix(vec3(1.0), base * 1.6, metal);
     // hemisphere ambient and a sky / ground reflection give the surfaces their depth
     float up = dot(N, envUp) * 0.5 + 0.5;
     vec3 hemi = mix(envGround, envSky, up);
     vec3 R = reflect(-V, N);
+    float rEnvS = sqrt(clamp(max(craftRough, 0.08) * max(craftRough, 0.08) + nVarS * 0.5 + lostNVar * lostNVar, 0.0064, 1.0));
     vec3 env = craftTexOn == 1
-                   ? sampleSpaceEnv(R, envUp, lightDir, clamp(craftRough, 0.08, 1.0), envSky, envGround, vec3(1.0), lightI)
+                   ? sampleSpaceEnv(R, envUp, lightDir, rEnvS, envSky, envGround, vec3(1.0), lightI)
                    : mix(envGround, envSky, smoothstep(-0.2, 0.3, dot(R, envUp)));
     float fres = pow(1.0 - max(dot(N, V), 0.0), 5.0);
-    vec3 c = base * (ambient * (0.55 + 0.9 * hemi) * craftAO + diff * mix(1.0, craftAO, 0.35)) + specCol * spec + base * emissive;
+    vec3 c = base * (ambient * (0.55 + 0.9 * hemi) * craftAO + diff * mix(1.0, craftAO, 0.35)) + specCol * spec + base * emissive * (hdrPass == 1 ? 2.2 : 1.0);
     c += env * mix(vec3(envK), base * envK * 1.8, metal) * (0.4 + 0.6 * fres) * (0.3 + lightI) * craftAO;
     c += vec3(fres * 0.05) * ambient * 4.0;
     for (int i = 0; i < 4; i++) {
@@ -1136,11 +1171,11 @@ void main() {
         float att = 1.0 / (1.0 + (d / spotRange) * (d / spotRange));
         float ndl = max(dot(N, L), 0.0);
         vec3 Hs = normalize(L + V);
-        float sp = pow(max(dot(N, Hs), 0.0), sh) * ks * (0.5 + sh / 80.0);
+        float sp = pow(max(dot(N, Hs), 0.0), shAA) * ks * (0.5 + shAA / 80.0);
         c += (base * ndl + mix(vec3(1.0), base * 1.6, metal) * sp * ndl) * spotCol * (cone * att);
     }
     if (gMask > 0.0) c = mix(c, glassColor(Ng, V, lightDir, lightI, vec3(1.0)), gMask);
-    if (craftTexOn == 1) c = acesFilm(c * 1.05);
+    if (craftTexOn == 1 && hdrPass == 0) c = acesFilm(c * 1.05);
     finalColor = vec4(c, alphaOut);
 }
 )";
@@ -1306,8 +1341,10 @@ uniform mat4 matNormal;
 out float vT;
 out vec3 vN;
 out vec3 vW;
+out vec3 vL;
 void main() {
     vT = -vertexPosition.z;
+    vL = vertexPosition;
     vN = normalize((matNormal * vec4(vertexNormal, 0.0)).xyz);
     vW = (matModel * vec4(vertexPosition, 1.0)).xyz;
     gl_Position = mvp * vec4(vertexPosition, 1.0);
@@ -1318,16 +1355,71 @@ const char* PLUME_FS = R"(#version 330
 in float vT;
 in vec3 vN;
 in vec3 vW;
+in vec3 vL;
 uniform vec4 colDiffuse;
 uniform vec3 camPos;
 uniform float limb;
+uniform float uTime;
+uniform float uMode; // 0: rocket exhaust (Mach diamonds / vacuum expansion), 1: reentry plasma sheath/wake
+uniform float uAtm;  // 0: vacuum .. 1: sea-level atmosphere
 out vec4 finalColor;
+float phash(vec2 p) { p = fract(p * vec2(127.1, 311.7)); p += dot(p, p + 34.5); return fract(p.x * p.y); }
+float pnoise(vec2 p) {
+    vec2 i = floor(p), f = fract(p);
+    f = f * f * (3.0 - 2.0 * f);
+    return mix(mix(phash(i), phash(i + vec2(1, 0)), f.x), mix(phash(i + vec2(0, 1)), phash(i + vec2(1, 1)), f.x), f.y);
+}
+float pfbm(vec2 p) {
+    float s = 0.0, a = 0.5;
+    for (int k = 0; k < 4; k++) { s += a * pnoise(p); p = p * 2.07 + vec2(13.1, 7.3); a *= 0.5; }
+    return s;
+}
 void main() {
     vec3 V = normalize(camPos - vW);
     float facing = abs(dot(normalize(vN), V));
-    float shade = mix(0.25 + 0.75 * facing, 0.08 + 0.92 * pow(1.0 - facing, 1.5), limb);
-    float a = pow(clamp(1.0 - vT, 0.0, 1.0), 1.7) * colDiffuse.a * shade;
-    finalColor = vec4(colDiffuse.rgb * a, 1.0);
+    float t = clamp(vT, 0.0, 1.0);
+    vec2 dirXY = normalize(vL.xy + vec2(1e-5, 0.0));
+    float ang = atan(dirXY.y, dirXY.x);
+    if (uMode > 0.5) {
+        // Reentry plasma sheath / trailing ionized wake: smooth leading fade-in, turbulent streamers, zero hard rim!
+        float leadIn = smoothstep(0.0, 0.26, t);
+        float tailOut = pow(1.0 - t, 1.55);
+        // Periodic azimuthal coordinates via cos/sin so there is zero seam around the cone
+        vec2 sc = vec2(cos(ang), sin(ang));
+        float s1 = pfbm(vec2(sc.x * 2.6 + sc.y * 1.4, t * 4.2 - uTime * 3.4));
+        float s2 = pfbm(vec2(sc.y * 5.0 - sc.x * 3.2, t * 8.5 - uTime * 6.2));
+        float streaks = smoothstep(0.24, 0.86, s1 * 0.62 + s2 * 0.38);
+        // Soft silhouette: avoid harsh hard-edge tube look while keeping glowing limb
+        float softRim = pow(1.0 - facing, 1.15) * smoothstep(0.0, 0.32, facing) * 2.1;
+        float coreFill = 0.22 + 0.58 * facing;
+        float shade = mix(coreFill, softRim + 0.16 * facing, clamp(limb, 0.0, 1.0));
+        // Physical ionized gas color temperature: white-gold -> bright orange -> ionized pink-magenta -> crimson tail
+        vec3 cHot = vec3(1.0, 0.94, 0.80);
+        vec3 cMid = mix(colDiffuse.rgb, vec3(1.0, 0.50, 0.14), 0.5);
+        vec3 cIon = vec3(0.95, 0.28, 0.55); // N2+/O+ recombination magenta-pink glow
+        vec3 cTail = vec3(0.72, 0.14, 0.08);
+        vec3 col = mix(cHot, cMid, smoothstep(0.04, 0.32, t));
+        col = mix(col, cIon, smoothstep(0.22, 0.68, t) * (0.35 + 0.55 * s2));
+        col = mix(col, cTail, smoothstep(0.55, 0.95, t));
+        float a = leadIn * tailOut * (0.38 + 0.92 * streaks) * shade * colDiffuse.a;
+        finalColor = vec4(col * a, 1.0);
+        return;
+    }
+    // Rocket engine exhaust: atmospheric Mach shock diamonds & wide vacuum/twilight expansion plume
+    float vac = clamp(1.0 - uAtm, 0.0, 1.0);
+    float edgeSoft = mix(0.22 + 0.78 * pow(facing, 0.85), 0.12 + 0.88 * pow(facing, 1.3), vac);
+    float shade = mix(edgeSoft, 0.08 + 0.92 * pow(1.0 - facing, 1.5), limb);
+    float turb = pfbm(vec2(cos(ang) * 3.0 + sin(ang) * 3.0, t * 7.0 - uTime * 14.0));
+    // Mach shock diamonds in atmosphere (periodic bright pressure nodes near nozzle exit)
+    float diamondWave = pow(0.5 + 0.5 * cos(t * 32.0 - uTime * 22.0), 3.0);
+    float diamonds = uAtm * diamondWave * exp(-t * 3.4) * pow(facing, 1.6) * 0.85;
+    float axial = pow(1.0 - t, mix(1.45, 2.05, vac));
+    float a = (axial * (0.82 + 0.32 * turb) * shade + diamonds) * colDiffuse.a;
+    // White-hot throat core blending into propellant flame color, and blue-violet twilight veil in vacuum
+    vec3 col = mix(vec3(1.0, 0.97, 0.90), colDiffuse.rgb, smoothstep(0.03, 0.35, t));
+    col = mix(col, mix(colDiffuse.rgb, vec3(0.58, 0.74, 1.0), 0.45), vac * smoothstep(0.25, 0.90, t) * 0.55);
+    col += vec3(1.0, 0.92, 0.76) * diamonds * 0.85;
+    finalColor = vec4(col * a, 1.0);
 }
 )";
 
@@ -1457,7 +1549,7 @@ Texture2D mwTex{};
 Material mwMat{};
 bool mwReady = false;
 float g_milkyWay = 0.62f; // brightness of the Milky Way layer
-int plumeLimb = -1;
+int plumeLimb = -1, plumeTime = -1, plumeMode = -1, plumeAtm = -1;
 Texture2D whiteTex, glowTex;
 // camera-facing sprite: raylib's DrawBillboard keeps world +Y as the sprite's up axis, which turns the
 // sprite edge-on (a thin streak) whenever the view looks along world Y; use the camera's own up instead
@@ -1535,9 +1627,10 @@ Mesh genFrustum(float rb, float rt, int segs) {
         v++;
         for (int i = 0; i <= segs; i++) {
             float a = (float)i / segs * 2 * PI;
-            m.vertices[v * 3] = cosf(a) * r; m.vertices[v * 3 + 1] = sinf(a) * r; m.vertices[v * 3 + 2] = z;
+            float cx = cosf(a) * r, sy = sinf(a) * r;
+            m.vertices[v * 3] = cx; m.vertices[v * 3 + 1] = sy; m.vertices[v * 3 + 2] = z;
             m.normals[v * 3] = 0; m.normals[v * 3 + 1] = 0; m.normals[v * 3 + 2] = nz;
-            m.texcoords[v * 2] = 0; m.texcoords[v * 2 + 1] = 0;
+            m.texcoords[v * 2] = 0.5f + 0.5f * cx; m.texcoords[v * 2 + 1] = 0.5f + 0.5f * sy;
             v++;
         }
         for (int i = 0; i < segs; i++) {
@@ -1798,17 +1891,40 @@ uniform vec3 hot;
 uniform float inten;
 uniform float time;
 out vec4 finalColor;
+float phash(vec2 p) { p = fract(p * vec2(127.1, 311.7)); p += dot(p, p + 34.5); return fract(p.x * p.y); }
+float pnoise(vec2 p) {
+    vec2 i = floor(p), f = fract(p);
+    f = f * f * (3.0 - 2.0 * f);
+    return mix(mix(phash(i), phash(i + vec2(1, 0)), f.x), mix(phash(i + vec2(0, 1)), phash(i + vec2(1, 1)), f.x), f.y);
+}
+float pfbm(vec2 p) {
+    float s = 0.0, a = 0.5;
+    for (int k = 0; k < 4; k++) { s += a * pnoise(p); p = p * 2.04 + vec2(9.1, 5.7); a *= 0.5; }
+    return s;
+}
 void main() {
     vec3 n = normalize(vN);
     float wind = dot(n, flowDir);
-    float face = pow(max(wind, 0.0), 1.4);
-    float side = clamp(1.0 - abs(wind), 0.0, 1.0) * step(-0.25, wind); // the shoulders, where the flow turns
+    float face = pow(max(wind, 0.0), 1.35);
+    // Smooth flow wrap around shoulders & wing leading edges (never a hard step discontinuity!)
+    float wrap = smoothstep(-0.32, 0.48, wind);
+    float side = (1.0 - abs(wind)) * wrap;
     vec3 v = normalize(camPos - vW);
-    float edge = pow(1.0 - abs(dot(n, v)), 2.0);
-    // a slow flicker over the surface (turbulent shock layer)
-    float fl = 0.93 + 0.07 * sin(time * 11.0) * sin(time * 7.3 + 1.0);
-    float a = inten * fl * (face * 1.1 + side * 0.35 + edge * 0.3 * max(wind + 0.4, 0.0));
-    vec3 c = mix(hot, vec3(1.0, 0.92, 0.85), face * face * 0.6);
+    float edge = pow(1.0 - abs(dot(n, v)), 1.9);
+    // Animated turbulent plasma boundary layer streaming past the hull along -flowDir
+    vec3 fUp = abs(flowDir.z) < 0.9 ? normalize(cross(flowDir, vec3(0.0, 0.0, 1.0))) : normalize(cross(flowDir, vec3(1.0, 0.0, 0.0)));
+    vec3 fSide = cross(flowDir, fUp);
+    float axial = dot(vW, flowDir);
+    float across = dot(vW, fUp) * 0.7 + dot(vW, fSide) * 0.7;
+    float turb = pfbm(vec2(across * 0.55, axial * 0.45 + time * 6.5));
+    float fineT = pfbm(vec2(across * 1.4, axial * 1.1 + time * 11.0));
+    float fl = (0.76 + 0.36 * turb) * (0.90 + 0.14 * fineT);
+    float a = inten * fl * (face * 1.25 + side * 0.42 + edge * 0.45 * wrap);
+    vec3 cStag = vec3(1.0, 0.96, 0.88);
+    vec3 cOrange = mix(hot, vec3(1.0, 0.52, 0.16), 0.45);
+    vec3 cIon = vec3(0.95, 0.30, 0.58);
+    vec3 c = mix(cOrange, cStag, smoothstep(0.25, 0.92, face));
+    c = mix(c, cIon, edge * (1.0 - face) * (0.35 + 0.45 * fineT));
     finalColor = vec4(c * a, a);
 }
 )";
@@ -2030,7 +2146,7 @@ int finishForProp(Prop p) {
     }
 }
 int finishForMaterial(int m) {
-    static const int F[] = {FIN_PAINT, FIN_METAL, FIN_STEEL, FIN_CARBON, FIN_METAL, FIN_CARBON, FIN_ABLATOR, FIN_TILES, FIN_GLASS};
+    static const int F[] = {FIN_PAINT, FIN_METAL, FIN_STEEL, FIN_CARBON, FIN_METAL, FIN_CARBON, FIN_ABLATOR, FIN_TILES, FIN_GLASS, FIN_FOIL, FIN_FOIL};
     return m >= 0 && m < (int)(sizeof F / sizeof F[0]) ? F[m] : FIN_PAINT;
 }
 
@@ -2534,7 +2650,7 @@ struct ShipLocs {
     int light = -1, lightI = -1, ambient = -1, emissive = -1, camPos = -1, finish = -1, objScale = -1, nSpots = -1, spotPos = -1, spotDir = -1,
         spotCol = -1, spotRange = -1, uv = -1, envUp = -1, envSky = -1, envGround = -1, sunTint = -1, model = -1, normal = -1;
     int nWin = -1, winM[8] = {-1, -1, -1, -1, -1, -1, -1, -1}, winA = -1, winC = -1, cutOn = -1, cutLo = -1, cutHi = -1, craftUp = -1, shapeK = -1;
-    int texM = -1, craftOn = -1, craftTint = -1, craftNorm = -1, craftTri = -1;
+    int texM = -1, craftOn = -1, craftTint = -1, craftNorm = -1, craftTri = -1, hdrPass = -1;
 };
 ShipLocs shipLocsOf(Shader& sh) {
     ShipLocs L;
@@ -2573,15 +2689,17 @@ ShipLocs shipLocsOf(Shader& sh) {
     L.craftTint = GetShaderLocation(sh, "craftTintMix");
     L.craftNorm = GetShaderLocation(sh, "craftNormScale");
     L.craftTri = GetShaderLocation(sh, "craftTriplanar");
+    L.hdrPass = GetShaderLocation(sh, "hdrPass");
     sh.locs[SHADER_LOC_MAP_DIFFUSE] = GetShaderLocation(sh, "texture0");
     sh.locs[SHADER_LOC_MAP_NORMAL] = GetShaderLocation(sh, "mapNormal");
     sh.locs[SHADER_LOC_MAP_ROUGHNESS] = GetShaderLocation(sh, "mapORM");
     return L;
 }
-int shipSunTint = -1, shipTexM = -1, shipCraftOn = -1, shipCraftTint = -1, shipCraftNorm = -1, shipCraftTri = -1;
+int shipSunTint = -1, shipTexM = -1, shipCraftOn = -1, shipCraftTint = -1, shipCraftNorm = -1, shipCraftTri = -1, shipHdrPass = -1;
 void applyShipLocs(const ShipLocs& L) {
     shipTexM = L.texM;
     shipCraftOn = L.craftOn; shipCraftTint = L.craftTint; shipCraftNorm = L.craftNorm; shipCraftTri = L.craftTri;
+    shipHdrPass = L.hdrPass;
     shipLight = L.light; shipLightI = L.lightI; shipAmbient = L.ambient; shipEmissive = L.emissive; shipCamPos = L.camPos;
     shipFinish = L.finish; shipObjScale = L.objScale; shipNSpots = L.nSpots; shipSpotPos = L.spotPos; shipSpotDir = L.spotDir;
     shipSpotCol = L.spotCol; shipSpotRange = L.spotRange; shipUV = L.uv; shipEnvUp = L.envUp; shipEnvSky = L.envSky;
@@ -2777,7 +2895,13 @@ void init() {
     plumeShader.locs[SHADER_LOC_MATRIX_NORMAL] = GetShaderLocation(plumeShader, "matNormal");
     plumeCamPos = GetShaderLocation(plumeShader, "camPos");
     plumeLimb = GetShaderLocation(plumeShader, "limb");
+    plumeTime = GetShaderLocation(plumeShader, "uTime");
+    plumeMode = GetShaderLocation(plumeShader, "uMode");
+    plumeAtm = GetShaderLocation(plumeShader, "uAtm");
     setF(plumeShader, plumeLimb, 0.f);
+    setF(plumeShader, plumeTime, 0.f);
+    setF(plumeShader, plumeMode, 0.f);
+    setF(plumeShader, plumeAtm, 1.f);
 
     navShader = LoadShaderFromMemory(nullptr, NAV_FS);
     navOrient = GetShaderLocation(navShader, "orient");
@@ -3322,6 +3446,102 @@ void strut(const DrawCtx& c, const Vec3d& a, const Vec3d& b, double r, Color col
     piece(c, frustum(1, 1), toMatrix(Mat3d::fromCols(x, y, z), a, r, r, l), col);
 }
 
+// High-gain parabolic dish antenna (Cassini / Voyager / MRO class): multi-ring smooth concave parabolic dish,
+// central feed horn waveguide, three tripod support struts, subreflector, and metallic gimbal pedestal.
+// Local frame: +Z faces outward along the antenna boresight, origin at z = 0 (back of pedestal).
+void drawDishAntenna(const DrawCtx& c, const Matrix& M, double radius, double depth, Color dishCol, float em) {
+    double R = std::max(radius, 0.15);
+    double D = std::max(depth, R * 0.28);
+    // Metallic rear mounting hub & gimbal collar
+    {
+        FinScope mf(FIN_METAL);
+        Color hubC{132, 136, 144, dishCol.a}, darkM{72, 76, 82, dishCol.a};
+        g_uv = {(float)(TAU * R * 0.18), (float)(D * 0.45)};
+        piece(c, frustum(0.75, 1.0), MatrixMultiply(toMatrix(Mat3d{}, {0, 0, -D * 0.35}, R * 0.18, R * 0.18, D * 0.45), M), hubC, em);
+        piece(c, frustum(1.0, 0.65), MatrixMultiply(toMatrix(Mat3d{}, {0, 0, D * 0.08}, R * 0.24, R * 0.24, D * 0.10), M), darkM, em);
+    }
+    // Parabolic dish shell (5 smooth stepped concentric frustum rings approximating z = D * (r/R)^2)
+    {
+        FinScope pf(FIN_PAINT);
+        const int NR = 5;
+        for (int k = 0; k < NR; k++) {
+            double f0 = (double)k / NR, f1 = (double)(k + 1) / NR;
+            double r0 = R * f0, r1 = R * f1;
+            double z0 = D * 0.10 + D * 0.52 * f0 * f0;
+            double z1 = D * 0.10 + D * 0.52 * f1 * f1;
+            double h = std::max(z1 - z0, 0.015);
+            double mx = std::max(r1, 0.02);
+            g_uv = {(float)(TAU * mx), (float)std::hypot(r1 - r0, h)};
+            g_scale = {(float)mx, (float)mx, (float)h};
+            piece(c, frustum(r0, r1), MatrixMultiply(toMatrix(Mat3d{}, {0, 0, z0}, mx, mx, h), M), dishCol, em);
+        }
+        // Clean structural outer rim lip
+        FinScope mf(FIN_METAL);
+        double zRim = D * 0.62;
+        g_uv = {(float)(TAU * R), (float)(R * 0.04)};
+        piece(c, frustum(1.0, 1.0), MatrixMultiply(toMatrix(Mat3d{}, {0, 0, zRim - R * 0.02}, R * 1.015, R * 1.015, R * 0.04), M),
+              Color{198, 202, 208, dishCol.a}, em);
+    }
+    // Central feed waveguide + tripod feed struts + Cassegrain subreflector at focal point
+    {
+        FinScope mf(FIN_METAL);
+        Color strutC{175, 180, 188, dishCol.a}, feedC{196, 170, 96, dishCol.a};
+        double zFocus = D * 0.10 + R * 0.54;
+        // Central waveguide cone at dish vertex
+        piece(c, frustum(1.0, 0.55), MatrixMultiply(toMatrix(Mat3d{}, {0, 0, D * 0.10}, R * 0.11, R * 0.11, R * 0.22), M), feedC, em);
+        // Subreflector disc + housing at focus
+        piece(c, frustum(0.45, 1.0), MatrixMultiply(toMatrix(Mat3d{}, {0, 0, zFocus - R * 0.05}, R * 0.14, R * 0.14, R * 0.09), M), dishCol, em);
+        piece(c, frustum(1.0, 0.6), MatrixMultiply(toMatrix(Mat3d{}, {0, 0, zFocus + R * 0.04}, R * 0.14, R * 0.14, R * 0.05), M), strutC, em);
+        // Three tripod struts from 72% radius on dish up to subreflector
+        double rAnchor = R * 0.72, zAnchor = D * 0.10 + D * 0.52 * 0.72 * 0.72;
+        double sr = std::max(0.014, R * 0.016);
+        for (int s = 0; s < 3; s++) {
+            double a = s * TAU / 3.0 + 0.52;
+            Vec3d p0{std::cos(a) * rAnchor, std::sin(a) * rAnchor, zAnchor};
+            Vec3d p1{std::cos(a) * (R * 0.11), std::sin(a) * (R * 0.11), zFocus + R * 0.01};
+            Vec3d dv = p1 - p0;
+            double l = len(dv);
+            if (l < 1e-4) continue;
+            Vec3d z = dv / l, x = anyPerp(z), y = cross(z, x);
+            g_uv = {(float)(TAU * sr), (float)l};
+            piece(c, frustum(1, 1), MatrixMultiply(toMatrix(Mat3d::fromCols(x, y, z), p0, sr, sr, l), M), strutC, em);
+        }
+    }
+}
+
+// Forged titanium aerodynamic lattice grid fin (Falcon 9 / Super Heavy class).
+// Local frame: +X extends radially outward (length L), Y is chord width W, Z is cell depth th.
+void drawGridFin(const DrawCtx& c, const Matrix& M, double L, double W, double th, Color col, float em) {
+    FinScope mf(FIN_METAL);
+    Color darkTi{(unsigned char)(col.r * 0.78), (unsigned char)(col.g * 0.78), (unsigned char)(col.b * 0.80), col.a};
+    double wall = std::clamp(std::min(L, W) * 0.032, 0.025, 0.065);
+    double depth = std::max(th, 0.14);
+    auto bar = [&](Vec3d p, Vec3d s, Color bc) {
+        g_uv = {(float)std::max(s.x, s.y), (float)s.z};
+        g_scale = {(float)s.x, (float)s.y, (float)s.z};
+        piece(c, cubeMesh, MatrixMultiply(toMatrix(Mat3d{}, p, s.x, s.y, s.z), M), bc, em);
+    };
+    // Mounting actuator shaft & root hinge bracket at -X edge
+    double actR = std::max(0.11, depth * 0.58);
+    piece(c, frustum(1, 1), MatrixMultiply(toMatrix(rotY(PI / 2), {-L * 0.5 - 0.30, 0, 0}, actR, actR, 0.36), M), darkTi, em);
+    bar({-L * 0.5 - 0.04, 0, 0}, {0.14, W * 0.36, depth * 1.15}, darkTi);
+    // Heavy outer perimeter frame
+    bar({0, -W * 0.5 + wall * 0.5, 0}, {L, wall * 1.4, depth}, col);
+    bar({0,  W * 0.5 - wall * 0.5, 0}, {L, wall * 1.4, depth}, col);
+    bar({-L * 0.5 + wall * 0.5, 0, 0}, {wall * 1.5, W, depth}, col);
+    bar({ L * 0.5 - wall * 0.5, 0, 0}, {wall * 1.4, W, depth}, col);
+    // Internal criss-cross titanium waffle lattice cells (5x4 grid)
+    const int NX = 5, NY = 4;
+    for (int ix = 1; ix < NX; ix++) {
+        double x = -L * 0.5 + L * ix / NX;
+        bar({x, 0, 0}, {wall * 0.75, W - wall * 1.2, depth * 0.94}, col);
+    }
+    for (int iy = 1; iy < NY; iy++) {
+        double y = -W * 0.5 + W * iy / NY;
+        bar({0, y, 0}, {L - wall * 1.2, wall * 0.75, depth * 0.94}, col);
+    }
+}
+
 Color shade(Color c, float f) {
     return {(unsigned char)std::clamp(c.r * f, 0.f, 255.f), (unsigned char)std::clamp(c.g * f, 0.f, 255.f),
             (unsigned char)std::clamp(c.b * f, 0.f, 255.f), c.a};
@@ -3439,8 +3659,8 @@ void drawVessel(const VesselVisual& vv, const Mat3d& rot, const Vec3d& origin, d
         case PK::Probe: {
             if (p.def == CATALOG.find("probe_bus")) {
                 box(c, Mat3d{}, {0, 0, z0 + h * 0.5}, g.rBot * 1.3, g.rBot * 1.3, h * 0.95, col, em);
-                double dr = g.rBot * 0.9;
-                cyl(c, z0 + h * 0.98, dr * 0.35, dr * 0.08, dr, Color{235, 235, 235, 255}, 0, 0, em);
+                double dr = g.rBot * 0.95;
+                drawDishAntenna(c, toMatrix(Mat3d{}, {0, 0, z0 + h * 0.98}), dr, dr * 0.42, Color{238, 240, 244, 255}, em);
             } else {
                 cyl(c, z0, h, g.rBot, g.rTop, col, 0, 0, em);
                 FinScope ff(FIN_FOIL);
@@ -3526,10 +3746,24 @@ void drawVessel(const VesselVisual& vv, const Mat3d& rot, const Vec3d& origin, d
             break;
         }
         case PK::NoseCone: {
+            // Realistic aerospace ogive nose cone: metallic separation collar, white ogive sections with flange band,
+            // and dark titanium / RCC thermal stagnation tip cap.
             double r = g.rBot;
-            cyl(c, z0, h * 0.45, r, r * 0.8, col, 0, 0, em);
-            cyl(c, z0 + h * 0.45, h * 0.35, r * 0.8, r * 0.38, col, 0, 0, em);
-            cyl(c, z0 + h * 0.8, h * 0.2, r * 0.38, 0.0, col, 0, 0, em);
+            {
+                FinScope mf(FIN_METAL);
+                cyl(c, z0, h * 0.045, r * 1.012, r * 1.005, Color{164, 168, 176, 255}, 0, 0, em);
+            }
+            cyl(c, z0 + h * 0.045, h * 0.405, r, r * 0.78, col, 0, 0, em);
+            {
+                FinScope mf(FIN_METAL);
+                cyl(c, z0 + h * 0.445, h * 0.025, r * 0.788, r * 0.772, Color{186, 190, 196, 255}, 0, 0, em);
+            }
+            cyl(c, z0 + h * 0.47, h * 0.36, r * 0.77, r * 0.31, col, 0, 0, em);
+            {
+                FinScope tf(FIN_CARBON);
+                cyl(c, z0 + h * 0.83, h * 0.14, r * 0.31, r * 0.07, Color{76, 80, 86, 255}, 0, 0, em);
+                cyl(c, z0 + h * 0.97, h * 0.03, r * 0.07, 0.0, Color{62, 66, 72, 255}, 0, 0, em);
+            }
             break;
         }
         case PK::Adapter: cyl(c, z0, h, g.rBot, g.rTop, col, 0, 0, em); break;
@@ -3651,6 +3885,17 @@ void drawVessel(const VesselVisual& vv, const Mat3d& rot, const Vec3d& origin, d
                     piece(c, frustum(1, 1), toMatrix(Mat3d{}, foot - Vec3d{0, 0, 0.05}, 0.35, 0.35, 0.1), shade(rd.color, 0.7), em);
                     break;
                 }
+                case PK::Antenna: {
+                    Vec3d pos = outv * (rMid + 0.35) + Vec3d{0, 0, z0 + h * 0.5};
+                    strut(c, outv * rMid + Vec3d{0, 0, z0 + h * 0.5}, pos, 0.07, Color{150, 154, 160, 255});
+                    drawDishAntenna(c, toMatrix(Rz * rotY(PI / 2), pos), rd.diam * 0.5, rd.length, rd.color, em);
+                    break;
+                }
+                case PK::GridFin: {
+                    Vec3d pos = outv * (rMid + 0.28 + rd.length * 0.5) + Vec3d{0, 0, z0 + h * 0.85};
+                    drawGridFin(c, toMatrix(Rz, pos), rd.length, rd.diam, 0.22, rd.color, em);
+                    break;
+                }
                 default: break;
                 }
             }
@@ -3704,6 +3949,10 @@ void drawVessel(const VesselVisual& vv, const Mat3d& rot, const Vec3d& origin, d
         BeginBlendMode(BLEND_ADDITIVE);
         rlDisableDepthMask();
         rlDisableBackfaceCulling();
+        setF(plumeShader, plumeTime, (float)std::fmod(GetTime(), 1000.0));
+        setF(plumeShader, plumeMode, 0.f);
+        setF(plumeShader, plumeAtm, (float)std::clamp(vv.pressureAtm, 0.0, 1.0));
+        setF(plumeShader, plumeLimb, 0.f);
         for (const auto& pl : plumes) {
             for (int layer = 0; layer < 2; layer++) {
                 double rr = pl.exitR * (layer == 0 ? 0.95 : 0.55);
@@ -4424,6 +4673,93 @@ void drawLaunchPad(const PadSpec& ps, const Mat3d& rot, const Vec3d& origin, con
         g_uv = {(float)(TAU * 8), (float)(PI * 7)};
         piece(c, sphereMesh, toMatrix(Mat3d{}, wt + Vec3d{0, 0, 40}, 8, 8, 7), Color{236, 238, 240, 255});
     }
+    {
+        // Launch complex surrounding facilities (KSC LC-39A / SLC-40 style):
+        // 4 perimeter lightning protection masts, cryogenic LOX / LH2 storage spheres + transfer pipes,
+        // crawlerway road, Vehicle Assembly Building (VAB) to the west, and telemetry dome.
+        const double farmY = S * 0.5 + 88.0;
+        {
+            FinScope f(FIN_CONCRETE);
+            // Crawlerway transfer road heading west from the hardstand ramp to the VAB
+            box(c, Mat3d{}, {-230, 0, 0.14}, 340, 26, 0.28, Color{144, 140, 134, 255});
+            box(c, Mat3d{}, {-230, -8.5, 0.29}, 330, 5.2, 0.04, Color{112, 108, 102, 255});
+            box(c, Mat3d{}, {-230,  8.5, 0.29}, 330, 5.2, 0.04, Color{112, 108, 102, 255});
+            // Access road running northeast toward propellant farm & southwest to telemetry station
+            box(c, Mat3d{}, {S * 0.5 + 48, farmY * 0.5, 0.10}, 12, farmY + 20, 0.20, Color{84, 86, 88, 255});
+            // Concrete blast walls behind propellant spheres
+            box(c, Mat3d{}, {-S * 0.5 - 52, farmY - 20, 4.5}, 42, 3.0, 9.0, Color{154, 152, 146, 255});
+            box(c, Mat3d{}, { S * 0.5 + 52, farmY - 20, 4.5}, 42, 3.0, 9.0, Color{154, 152, 146, 255});
+            // VAB apron pad
+            box(c, Mat3d{}, {-430, 0, 0.16}, 160, 150, 0.32, Color{138, 136, 132, 255});
+        }
+        {
+            // Cryogenic LOX (east) and LH2 (west) spherical storage tanks + horizontal RP-1/CH4 farm
+            FinScope f(FIN_PAINT);
+            for (int side = -1; side <= 1; side += 2) {
+                Vec3d tc{side * (S * 0.5 + 56.0), farmY, 0};
+                double sr = 11.5;
+                g_uv = {(float)(TAU * sr), (float)(PI * sr)};
+                piece(c, sphereMesh, toMatrix(Mat3d{}, tc + Vec3d{0, 0, sr + 4.5}, sr, sr, sr), Color{238, 240, 244, 255});
+                FinScope mf(FIN_METAL);
+                for (int k = 0; k < 6; k++) {
+                    double a = k * TAU / 6.0;
+                    Vec3d p0 = tc + Vec3d{std::cos(a) * (sr * 0.92), std::sin(a) * (sr * 0.92), 0};
+                    Vec3d p1 = tc + Vec3d{std::cos(a) * (sr * 0.85), std::sin(a) * (sr * 0.85), sr + 2.0};
+                    strut(c, p0, p1, 0.32, Color{148, 152, 158, 255});
+                }
+                // Cryo transfer pipeline back to hardstand
+                strut(c, tc + Vec3d{0, -sr, 2.6}, {side * (S * 0.42), S * 0.45, 2.6}, 0.42, Color{188, 192, 198, 255});
+            }
+            // Horizontal cylindrical kerosene / methane tanks (east side)
+            for (int k = 0; k < 3; k++) {
+                Vec3d tp{S * 0.5 + 98.0, 22.0 + k * 14.0, 4.2};
+                g_uv = {(float)(TAU * 3.0), 26.0f};
+                piece(c, frustum(1, 1), toMatrix(rotY(PI / 2), tp + Vec3d{-13, 0, 0}, 3.0, 3.0, 26.0), Color{232, 234, 238, 255});
+            }
+        }
+        {
+            // Vehicle Assembly Building (VAB) 440 m west of pad: iconic high-bay & low-bay profile
+            Vec3d vb{-440, 0, 0};
+            {
+                FinScope f(FIN_PAINT);
+                box(c, Mat3d{}, vb + Vec3d{0, 0, 62}, 86, 108, 124, Color{220, 222, 226, 255});     // High bay
+                box(c, Mat3d{}, vb + Vec3d{-58, 0, 28}, 42, 82, 56, Color{208, 210, 214, 255});     // Low bay
+                // High-bay transfer door vertical dark strips (east face facing the crawlerway)
+                FinScope mf(FIN_METAL);
+                for (int d = -1; d <= 1; d += 2) {
+                    box(c, Mat3d{}, vb + Vec3d{43.3, d * 24.0, 56.0}, 0.6, 18.0, 108.0, Color{56, 60, 68, 255});
+                    box(c, Mat3d{}, vb + Vec3d{43.6, d * 24.0, 56.0}, 0.3, 1.2, 108.0, Color{168, 172, 178, 255});
+                }
+                // Rooftop crane / elevator penthouse + aviation obstruction beacons
+                box(c, Mat3d{}, vb + Vec3d{0, 0, 127}, 24, 34, 6, Color{150, 154, 160, 255});
+                for (int k = 0; k < 4; k++) {
+                    Vec3d cp = vb + Vec3d{(k & 1 ? 1 : -1) * 41.0, (k & 2 ? 1 : -1) * 52.0, 124.5};
+                    strut(c, cp, cp + Vec3d{0, 0, 14}, 0.25, Color{200, 202, 206, 255});
+                    box(c, Mat3d{}, cp + Vec3d{0, 0, 14.4}, 1.0, 1.0, 1.0, Color{255, 42, 32, 255}, 1.4f);
+                }
+            }
+        }
+        {
+            // 4 tall perimeter lightning protection towers (like LC-39A / SLC-40)
+            FinScope mf(FIN_METAL);
+            double lR = S * 0.72 + 26.0;
+            for (int k = 0; k < 4; k++) {
+                double a = (k + 0.5) * PI * 0.5;
+                Vec3d lb{std::cos(a) * lR, std::sin(a) * lR, 0};
+                double lH = std::max(92.0, ps.rocketLen + 36.0);
+                // Tapered lattice/steel mast + fibreglass lightning finial
+                cyl(c, 0, lH * 0.84, 1.8, 0.55, Color{176, 180, 186, 255}, lb.x, lb.y);
+                strut(c, lb + Vec3d{0, 0, lH * 0.84}, lb + Vec3d{0, 0, lH}, 0.22, Color{226, 228, 232, 255});
+                box(c, Mat3d{}, lb + Vec3d{0, 0, lH + 0.5}, 0.8, 0.8, 0.8, Color{255, 40, 30, 255}, 1.3f);
+            }
+            // Telemetry / range-safety tracking radome southwest of pad
+            Vec3d td{-175, -165, 0};
+            FinScope pf(FIN_PAINT);
+            cyl(c, 0, 14, 10, 10, Color{196, 198, 202, 255}, td.x, td.y);
+            g_uv = {(float)(TAU * 7.5), (float)(PI * 7.5)};
+            piece(c, sphereMesh, toMatrix(Mat3d{}, td + Vec3d{0, 0, 20}, 7.5, 7.5, 7.5), Color{242, 244, 246, 255});
+        }
+    }
     if (ps.night > 0.01f) {
         // lamp glare
         Vec3d lp[4], ld[4];
@@ -4749,21 +5085,24 @@ void drawCraft(const CraftVisual& cv, const Mat3d& rot, const Vec3d& origin, con
             if (!def || k.shape != Shape::Cylinder) { shapePiece(c, k.shape, k.dims, M, col, em); break; }
             if (def->kind == PK::SRB) {
                 double r = std::max(k.dims.x, k.dims.y), nozL = std::min(h * 0.08, 2.5);
-                if (r >= 1.2) {
-                    // a large segmented booster (Space Shuttle SRB type): flared aft skirt, four casing segments
-                    // with their joints, a frustum and a nose cap that ends in a small blunt tip
-                    double noseL = r * 2.6, skirtH = std::min(h * 0.07, 3.2), body = std::max(0.01, h - nozL - noseL);
-                    Color joint{(unsigned char)(col.r * 0.78), (unsigned char)(col.g * 0.78), (unsigned char)(col.b * 0.78), col.a};
-                    lcyl(c, M, -h / 2 + nozL * 0.35, skirtH, r * 1.38, r, col, 0, 0, em);
-                    lcyl(c, M, -h / 2 + nozL, body, r, r, col, 0, 0, em);
-                    for (int s = 1; s <= 3; s++)
-                        lcyl(c, M, -h / 2 + nozL + body * s / 4.0 - 0.15, 0.3, r * 1.015, r * 1.015, joint, 0, 0, em);
-                    lcyl(c, M, h / 2 - noseL, noseL * 0.55, r, r * 0.55, col, 0, 0, em);
-                    lcyl(c, M, h / 2 - noseL * 0.45, noseL * 0.4, r * 0.55, r * 0.12, col, 0, 0, em);
-                    lcyl(c, M, h / 2 - noseL * 0.05, noseL * 0.05, r * 0.12, 0.0, col, 0, 0, em);
-                } else {
-                    lcyl(c, M, -h / 2 + nozL, std::max(0.01, h - nozL - r * 1.2), r, r, col, 0, 0, em);
-                    lcyl(c, M, h / 2 - r * 1.2, r * 1.2, r, 0.0, col, 0, 0, em);
+                {
+                    FinScope srbPaint(FIN_PAINT);
+                    if (r >= 1.2) {
+                        // a large segmented booster (Space Shuttle SRB type): flared aft skirt, four casing segments
+                        // with their joints, a frustum and a nose cap that ends in a small blunt tip
+                        double noseL = r * 2.6, skirtH = std::min(h * 0.07, 3.2), body = std::max(0.01, h - nozL - noseL);
+                        Color joint{(unsigned char)(col.r * 0.78), (unsigned char)(col.g * 0.78), (unsigned char)(col.b * 0.78), col.a};
+                        lcyl(c, M, -h / 2 + nozL * 0.35, skirtH, r * 1.38, r, col, 0, 0, em);
+                        lcyl(c, M, -h / 2 + nozL, body, r, r, col, 0, 0, em);
+                        for (int s = 1; s <= 3; s++)
+                            lcyl(c, M, -h / 2 + nozL + body * s / 4.0 - 0.15, 0.3, r * 1.015, r * 1.015, joint, 0, 0, em);
+                        lcyl(c, M, h / 2 - noseL, noseL * 0.55, r, r * 0.55, col, 0, 0, em);
+                        lcyl(c, M, h / 2 - noseL * 0.45, noseL * 0.4, r * 0.55, r * 0.12, col, 0, 0, em);
+                        lcyl(c, M, h / 2 - noseL * 0.05, noseL * 0.05, r * 0.12, 0.0, col, 0, 0, em);
+                    } else {
+                        lcyl(c, M, -h / 2 + nozL, std::max(0.01, h - nozL - r * 1.2), r, r, col, 0, 0, em);
+                        lcyl(c, M, h / 2 - r * 1.2, r * 1.2, r, 0.0, col, 0, 0, em);
+                    }
                 }
                 bellNozzle(c, M, -h / 2, nozL, def->exitDiam * 0.5, Color{60, 55, 52, col.a}, 0, 0, em, 0.f, FIN_ABLATOR);
                 bool burning = cv.engine ? (i < cv.engine->size() && (*cv.engine)[i] > 1e-3f)
@@ -5109,7 +5448,31 @@ void drawCraft(const CraftVisual& cv, const Mat3d& rot, const Vec3d& origin, con
             lcyl(c, M, h * 0.13, h * 0.12, r, r, Color{160, 120, 255, col.a}, 0, 0, g);
             break;
         }
-        default: shapePiece(c, k.shape, k.dims, M, col, em); break;
+        default:
+            if (def && def->kind == PK::Antenna) {
+                double rad = std::max(k.dims.x, k.dims.y);
+                drawDishAntenna(c, MatrixMultiply(toMatrix(Mat3d{}, {0, 0, -h * 0.35}), M), rad, h, col, em);
+            } else if (def && def->kind == PK::GridFin) {
+                drawGridFin(c, M, k.dims.x, k.dims.y, k.dims.z, col, em);
+            } else if (def && def->kind == PK::NoseCone && k.shape == Shape::Cylinder && k.dims.y < k.dims.x * 0.25) {
+                double r = k.dims.x;
+                {
+                    FinScope mf(FIN_METAL);
+                    lcyl(c, M, -h / 2, h * 0.045, r * 1.012, r * 1.005, Color{164, 168, 176, col.a}, 0, 0, em);
+                }
+                lcyl(c, M, -h / 2 + h * 0.045, h * 0.405, r, r * 0.78, col, 0, 0, em);
+                {
+                    FinScope mf(FIN_METAL);
+                    lcyl(c, M, -h / 2 + h * 0.445, h * 0.025, r * 0.788, r * 0.772, Color{186, 190, 196, col.a}, 0, 0, em);
+                }
+                lcyl(c, M, -h / 2 + h * 0.47, h * 0.36, r * 0.77, r * 0.31, col, 0, 0, em);
+                {
+                    FinScope tf(FIN_CARBON);
+                    lcyl(c, M, -h / 2 + h * 0.83, h * 0.14, r * 0.31, r * 0.07, Color{76, 80, 86, col.a}, 0, 0, em);
+                    lcyl(c, M, -h / 2 + h * 0.97, h * 0.03, r * 0.07, k.dims.y, Color{62, 66, 72, col.a}, 0, 0, em);
+                }
+            } else shapePiece(c, k.shape, k.dims, M, col, em);
+            break;
         }
     }
     if (cutSet) setI(shipShader, shipCutOn, 0);
@@ -5169,7 +5532,6 @@ void drawCraft(const CraftVisual& cv, const Mat3d& rot, const Vec3d& origin, con
             backZ = std::min(backZ, ax);
         }
         if (rimZ < -1e29) rimZ = front;
-        Vec3d rimP = c0 + up * rimZ, backP = c0 + up * backZ;
         double bodyL = std::max(front - backZ, lat * 0.5);
         Vector3 hot{1.0f, 0.42f + 0.2f * pl, 0.16f + 0.5f * pl * pl}; // orange, turning pink-white at peak heating
         Vec3d z = up, x = norm(anyPerp(z)), y = cross(z, x);
@@ -5189,7 +5551,8 @@ void drawCraft(const CraftVisual& cv, const Mat3d& rot, const Vec3d& origin, con
                 BeginBlendMode(BLEND_ADDITIVE);
                 rlDisableDepthMask();
                 for (int layer = 0; layer < 2; layer++) {
-                    setF(plasmaShader, plasmaThick, (float)(lat * (layer ? 0.16 + 0.06 * pl : 0.035)));
+                    double th = layer ? std::min(lat * (0.11 + 0.04 * pl), 0.48) : std::min(lat * 0.032, 0.14);
+                    setF(plasmaShader, plasmaThick, (float)th);
                     setF(plasmaShader, plasmaInten, (layer ? 0.22f : 0.85f) * (0.35f + 0.65f * pl));
                     for (const auto& k : comps) {
                         Matrix Mk = compMatrix(k);
@@ -5221,48 +5584,94 @@ void drawCraft(const CraftVisual& cv, const Mat3d& rot, const Vec3d& origin, con
                 EndBlendMode();
             }
         }
-        // sheath: from the rim, enclosing the afterbody, widening slowly downstream
+        // Compute windward-weighted centre & cross-section so winged vehicles don't get swallowed by a giant circular bucket
+        Vec3d windC{};
+        double windW = 0;
+        for (const auto& p : pts) {
+            double ax = dot(p - c0, up);
+            double w = std::pow(clampd((ax - backZ) / std::max(front - backZ, 0.2), 0.0, 1.0), 1.8) + 0.05;
+            windC += (p - up * ax) * w;
+            windW += w;
+        }
+        Vec3d latCenter = windW > 0 ? (windC / windW) : (c0 - up * dot(c0, up));
+        double latW = 0.15;
+        for (const auto& p : pts) {
+            double ax = dot(p - c0, up);
+            if (ax >= backZ + (front - backZ) * 0.30) {
+                Vec3d perp = (p - up * dot(p, up)) - latCenter;
+                latW = std::max(latW, len(perp));
+            }
+        }
+        latW = std::clamp(latW, lat * 0.48, lat * 0.96);
+        Vec3d rimAnchor = latCenter + up * (dot(c0, up) + rimZ);
+        Vec3d backAnchor = latCenter + up * (dot(c0, up) + backZ);
+        // sheath: hugging turbulent plasma veil starting near stagnation shoulder, zero hard rim
         CraftPlume sheath;
         sheath.R = Rf;
         sheath.shape = 1;
-        sheath.limb = 1.0f;
-        sheath.p.pos = rimP;
-        sheath.p.exitR = lat * 1.04 / 0.86 * (1.0 + 0.15 * pl);
-        sheath.p.length = (rimZ - backZ) + lat * (1.5 + 2.5 * pl);
+        sheath.wake = true;
+        sheath.limb = 0.85f;
+        sheath.p.pos = rimAnchor + up * (latW * 0.12);
+        sheath.p.exitR = latW * 1.06 * (1.0 + 0.14 * pl);
+        sheath.p.length = std::max(0.5, rimZ - backZ) + latW * (1.8 + 3.2 * pl);
         sheath.p.flare = 1.0;
         sheath.p.col = hot;
-        sheath.p.intensity = 0.25f + 0.55f * pl;
+        sheath.p.intensity = 0.24f + 0.56f * pl;
         plumes.push_back(sheath);
-        // trailing wake behind the vehicle
+        // trailing turbulent ionized wake behind the vehicle
         CraftPlume wake;
         wake.wake = true;
         wake.R = Rf;
-        wake.limb = 0.5f;
-        wake.p.pos = backP;
-        wake.p.exitR = lat * (0.9 + 0.3 * pl);
-        wake.p.length = lat * (2.0 + 4.0 * pl) + bodyL * 0.5;
+        wake.limb = 0.42f;
+        wake.p.pos = backAnchor + up * (bodyL * 0.22);
+        wake.p.exitR = latW * (0.82 + 0.26 * pl);
+        wake.p.length = latW * (2.6 + 4.8 * pl) + bodyL * 0.65;
         wake.p.flare = 1.0;
         wake.p.col = hot;
-        wake.p.intensity = 0.12f + 0.35f * pl;
+        wake.p.intensity = 0.16f + 0.42f * pl;
         plumes.push_back(wake);
-        // shock-layer glow and sparks are billboards in world space
+        // shock-layer glow and elongated ablation spark streaks in world space
         auto toWorld = [&](const Vec3d& p) { return toF(origin + rot * (p - pivot)); };
         BeginBlendMode(BLEND_ADDITIVE);
         rlDisableDepthMask();
-        // (a soft glow around the stagnation region: smaller than the vehicle, it only brightens the layer)
-        Color gc{255, (unsigned char)(130 + 90 * pl), (unsigned char)(70 + 140 * pl * pl), (unsigned char)(25 + 70 * pl)};
-        facingBillboard(glowTex, toWorld(frontP), (float)(lat * (0.9 + 0.5 * pl)), gc);
+        rlDisableBackfaceCulling();
+        // soft stagnation glow concentrated at the leading face
+        Color gc{255, (unsigned char)(140 + 90 * pl), (unsigned char)(80 + 145 * pl * pl), (unsigned char)(28 + 75 * pl)};
+        facingBillboard(glowTex, toWorld(frontP), (float)(latW * (0.95 + 0.55 * pl)), gc);
         double tnow = GetTime();
-        int nSpark = (int)(10 + 30 * pl);
+        Vec3d wakeDirW = norm(rot * (-up));
+        int nSpark = (int)(16 + 38 * pl);
+        rlSetTexture(glowTex.id);
+        rlBegin(RL_QUADS);
         for (int k = 0; k < nSpark; k++) {
             double h1 = std::fmod(k * 0.6180339887, 1.0), h2 = std::fmod(k * 0.7548776662 + 0.31, 1.0);
-            double ph = std::fmod(tnow * (1.4 + h1) + h2, 1.0); // 0 at the hot surface, 1 far downstream
-            double ang = h1 * TAU, rr = lat * (1.02 + 0.25 * h2 + 0.35 * ph);
-            Vec3d p = rimP - up * (ph * (bodyL + 4 * lat)) + (x * std::cos(ang) + y * std::sin(ang)) * rr;
-            unsigned char a = (unsigned char)(std::clamp((1.0 - ph) * (0.4 + 0.6 * pl), 0.0, 1.0) * 255);
-            facingBillboard(glowTex, toWorld(p), (float)(lat * (0.12 + 0.1 * h2)), Color{255, 190, 120, a});
+            double ph = std::fmod(tnow * (1.8 + 1.4 * h1) + h2, 1.0); // 0 at the hot surface, 1 far downstream
+            double ang = h1 * TAU, rr = latW * (0.68 + 0.38 * h2 + 0.28 * ph);
+            Vec3d pCraft = rimAnchor - up * (ph * (bodyL + 4.5 * latW)) + (x * std::cos(ang) + y * std::sin(ang)) * rr;
+            Vec3d pw = origin + rot * (pCraft - pivot);
+            Vec3d toC = norm(c.camPos - pw);
+            Vec3d sideW = cross(wakeDirW, toC);
+            if (len(sideW) < 1e-4) sideW = anyPerp(wakeDirW);
+            else sideW = norm(sideW);
+            double streakL = latW * (0.28 + 0.52 * h2) * (0.5 + 0.8 * pl);
+            double streakW = std::max(0.05, latW * (0.025 + 0.022 * h1));
+            float fade = (float)(smooth01(ph * 5.0) * (1.0 - ph) * (0.45 + 0.55 * pl));
+            unsigned char rCol = 255;
+            unsigned char gCol = (unsigned char)std::clamp(160.0 + 85.0 * (1.0 - ph), 0.0, 255.0);
+            unsigned char bCol = (unsigned char)std::clamp(80.0 + 130.0 * (1.0 - ph) * (1.0 - ph), 0.0, 255.0);
+            unsigned char aCol = (unsigned char)std::clamp(fade * 230.0f, 0.0f, 255.0f);
+            Vec3d p0 = pw - sideW * streakW, p1 = pw + sideW * streakW;
+            Vec3d p2 = pw + wakeDirW * streakL + sideW * streakW, p3 = pw + wakeDirW * streakL - sideW * streakW;
+            rlColor4ub(rCol, gCol, bCol, aCol);
+            rlTexCoord2f(0.f, 0.f); rlVertex3f((float)p0.x, (float)p0.y, (float)p0.z);
+            rlTexCoord2f(1.f, 0.f); rlVertex3f((float)p1.x, (float)p1.y, (float)p1.z);
+            rlTexCoord2f(1.f, 1.f); rlVertex3f((float)p2.x, (float)p2.y, (float)p2.z);
+            rlTexCoord2f(0.f, 1.f); rlVertex3f((float)p3.x, (float)p3.y, (float)p3.z);
         }
+        rlEnd();
+        rlSetTexture(0);
         rlDrawRenderBatchActive();
+        rlEnableBackfaceCulling();
         rlEnableDepthMask();
         EndBlendMode();
     }
@@ -5292,11 +5701,16 @@ void drawCraft(const CraftVisual& cv, const Mat3d& rot, const Vec3d& origin, con
         BeginBlendMode(BLEND_ADDITIVE);
         rlDisableDepthMask();
         rlDisableBackfaceCulling();
+        float ptm = (float)std::fmod(GetTime(), 1000.0);
+        float patmF = (float)std::clamp(cv.pressureAtm, 0.0, 1.0);
+        setF(plumeShader, plumeTime, ptm);
+        setF(plumeShader, plumeAtm, patmF);
         for (const auto& cp : plumes) {
             const Plume& pl = cp.p;
+            bool isPlasma = cp.wake || cp.shape == 1 || cp.shape == 2;
+            setF(plumeShader, plumeMode, isPlasma ? 1.0f : 0.0f);
             setF(plumeShader, plumeLimb, cp.limb);
             if (cp.shape == 2) {
-                // shock cap: ellipsoid, bright on its upstream half (the plume shader fades along -z)
                 plumeMat.maps[MATERIAL_MAP_DIFFUSE].color = Color{(unsigned char)(std::min(1.f, pl.col.x) * 255), (unsigned char)(std::min(1.f, pl.col.y) * 255),
                                                                   (unsigned char)(std::min(1.f, pl.col.z) * 255), (unsigned char)(std::clamp(pl.intensity, 0.f, 1.f) * 255)};
                 DrawMesh(sphereLo, plumeMat, MatrixMultiply(toMatrix(cp.R, pl.pos, pl.exitR, pl.exitR, cp.capZ), c.base));
@@ -5308,18 +5722,23 @@ void drawCraft(const CraftVisual& cv, const Mat3d& rot, const Vec3d& origin, con
                 DrawMesh(sheathMesh, plumeMat, MatrixMultiply(toMatrix(cp.R, pl.pos, pl.exitR, pl.exitR, pl.length), c.base));
                 continue;
             }
-            for (int layer = 0; layer < 2; layer++) {
-                double rr = pl.exitR * (layer == 0 ? 0.95 : 0.55);
-                double L = pl.length * (layer == 0 ? 1.0 : 0.45);
-                double fl = layer == 0 ? pl.flare : 1.0;
-                float inten = pl.intensity * (layer == 0 ? 0.6f : 1.0f);
-                plumeMat.maps[MATERIAL_MAP_DIFFUSE].color = Color{(unsigned char)(std::min(1.f, pl.col.x) * 255), (unsigned char)(std::min(1.f, pl.col.y) * 255),
-                                                                  (unsigned char)(std::min(1.f, pl.col.z) * 255), (unsigned char)(std::clamp(inten, 0.f, 1.f) * 255)};
+            int nLayers = (!isPlasma && patmF < 0.35f) ? 3 : 2;
+            for (int layer = 0; layer < nLayers; layer++) {
+                double rr = pl.exitR * (layer == 0 ? 0.95 : layer == 1 ? 0.55 : 1.85);
+                double L = pl.length * (layer == 0 ? 1.0 : layer == 1 ? 0.48 : 1.55);
+                double fl = layer == 0 ? pl.flare : layer == 1 ? 1.0 : (pl.flare * 1.95);
+                float inten = pl.intensity * (layer == 0 ? 0.60f : layer == 1 ? 1.0f : (0.24f * (1.0f - patmF / 0.35f)));
+                Vector3 col = layer == 2 ? Vector3{std::min(1.f, pl.col.x * 0.72f + 0.28f), std::min(1.f, pl.col.y * 0.78f + 0.25f),
+                                                   std::min(1.f, pl.col.z * 0.85f + 0.35f)}
+                                         : pl.col;
+                plumeMat.maps[MATERIAL_MAP_DIFFUSE].color = Color{(unsigned char)(std::min(1.f, col.x) * 255), (unsigned char)(std::min(1.f, col.y) * 255),
+                                                                  (unsigned char)(std::min(1.f, col.z) * 255), (unsigned char)(std::clamp(inten, 0.f, 1.f) * 255)};
                 Matrix m = toMatrix(cp.R, pl.pos, rr * (0.5 + 0.5 * fl), rr * (0.5 + 0.5 * fl), L);
-                DrawMesh(cp.wake ? wakeMesh : plumeMesh, plumeMat, MatrixMultiply(m, c.base));
+                DrawMesh((cp.wake || layer == 2) ? wakeMesh : plumeMesh, plumeMat, MatrixMultiply(m, c.base));
             }
         }
         setF(plumeShader, plumeLimb, 0.f);
+        setF(plumeShader, plumeMode, 0.f);
         rlEnableBackfaceCulling();
         rlEnableDepthMask();
         EndBlendMode();
@@ -5653,6 +6072,533 @@ Vector3 sunTintAt(const Universe& U, int body, const Vec3d& posRel, const Vec3d&
             (float)std::exp(-(a.bR.z * odR + a.bMe.z * odM))};
 }
 
+// ------------------------------------------------------------------ HDR bloom, independent clouds, ground rocks & smoke
+namespace {
+// Soft cloudy billboard texture for launch steam deluge & landing regolith dust
+Texture2D g_smokeTex{};
+void ensureSmokeTex() {
+    if (g_smokeTex.id) return;
+    const int S = 128;
+    Image im = GenImageColor(S, S, BLANK);
+    Color* px = (Color*)im.data;
+    auto h2 = [](float x, float y) {
+        float v = std::sin(x * 127.1f + y * 311.7f) * 43758.5453f;
+        return v - std::floor(v);
+    };
+    auto vn = [&](float x, float y) {
+        float ix = std::floor(x), iy = std::floor(y), fx = x - ix, fy = y - iy;
+        fx = fx * fx * (3.f - 2.f * fx); fy = fy * fy * (3.f - 2.f * fy);
+        float a = h2(ix, iy), b = h2(ix + 1, iy), c = h2(ix, iy + 1), d = h2(ix + 1, iy + 1);
+        return a + (b - a) * fx + (c - a) * fy + (a - b - c + d) * fx * fy;
+    };
+    for (int y = 0; y < S; y++) {
+        for (int x = 0; x < S; x++) {
+            float u = (x + 0.5f) / S * 2.f - 1.f;
+            float v = (y + 0.5f) / S * 2.f - 1.f;
+            float r = std::sqrt(u * u + v * v);
+            float n = vn(u * 2.6f + 5.1f, v * 2.6f + 3.7f) * 0.65f + vn(u * 5.8f + 1.3f, v * 5.8f + 9.2f) * 0.35f;
+            float edge = std::clamp(1.0f - (r + (n - 0.5f) * 0.34f), 0.0f, 1.0f);
+            float a = edge * edge * (3.f - 2.f * edge);
+            // Subtle sunlit top-to-bottom self-shading inside each cloud puff
+            float shade = std::clamp(0.84f + 0.16f * (-v * 0.6f + n * 0.5f), 0.72f, 1.0f);
+            unsigned char g = (unsigned char)(shade * 255.f);
+            px[y * S + x] = Color{g, g, g, (unsigned char)(a * 255.f)};
+        }
+    }
+    g_smokeTex = LoadTextureFromImage(im);
+    UnloadImage(im);
+    SetTextureFilter(g_smokeTex, TEXTURE_FILTER_BILINEAR);
+}
+
+// HDR Bloom post-process resources
+const char* BLOOM_BRIGHT_FS = R"(#version 330
+in vec2 fragTexCoord;
+uniform sampler2D texture0;
+out vec4 finalColor;
+void main() {
+    vec3 c = max(texture(texture0, fragTexCoord).rgb, vec3(0.0));
+    float lum = dot(c, vec3(0.2126, 0.7152, 0.0722));
+    // Soft knee threshold: extracts bright plumes, sun glints, floodlights, and entry plasma cleanly
+    float thresh = 0.88, knee = 0.35;
+    float soft = clamp((lum - thresh + knee) / (2.0 * knee), 0.0, 1.0);
+    soft = soft * soft * knee;
+    float contrib = max(soft, lum - thresh) / max(lum, 1e-4);
+    vec3 outC = min(c * contrib, vec3(6.0));
+    finalColor = vec4(outC, 1.0);
+}
+)";
+const char* BLOOM_BLUR_FS = R"(#version 330
+in vec2 fragTexCoord;
+uniform sampler2D texture0;
+uniform vec2 texel; // (dx, 0) or (0, dy)
+out vec4 finalColor;
+void main() {
+    const float w[5] = float[](0.227027, 0.1945946, 0.1216216, 0.054054, 0.016216);
+    vec3 sum = texture(texture0, fragTexCoord).rgb * w[0];
+    for (int i = 1; i < 5; i++) {
+        vec2 o = texel * float(i) * 1.45;
+        sum += texture(texture0, fragTexCoord + o).rgb * w[i];
+        sum += texture(texture0, fragTexCoord - o).rgb * w[i];
+    }
+    finalColor = vec4(sum, 1.0);
+}
+)";
+const char* HDR_COMP_FS = R"(#version 330
+in vec2 fragTexCoord;
+uniform sampler2D texture0;
+uniform sampler2D bloomTex;
+uniform float exposure;
+uniform float bloomK;
+out vec4 finalColor;
+vec3 softShoulder(vec3 x) {
+    // Near-identity in dark/midtones (preserves calibrated planet & UI tone), smooth filmic roll-off above 0.85
+    vec3 k = max(x, vec3(0.0));
+    float m = max(k.r, max(k.g, k.b));
+    if (m <= 0.82) return k;
+    float t = (m - 0.82) / 0.55;
+    float mOut = 0.82 + 0.18 * (t / (1.0 + t));
+    return k * (mOut / max(m, 1e-5));
+}
+void main() {
+    vec3 scene = max(texture(texture0, fragTexCoord).rgb, vec3(0.0));
+    vec3 bloom = max(texture(bloomTex, fragTexCoord).rgb, vec3(0.0));
+    vec3 c = (scene + bloom * bloomK) * exposure;
+    c = softShoulder(c);
+    // Subtle 8-bit dither prevents gradient banding in night sky & bloom halos
+    float dn = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
+    c += (dn - 0.5) / 255.0;
+    finalColor = vec4(clamp(c, 0.0, 1.0), 1.0);
+}
+)";
+
+RenderTexture2D makeHdrTarget(int w, int h, bool withDepth) {
+    RenderTexture2D t{};
+    w = std::max(1, w);
+    h = std::max(1, h);
+    t.id = rlLoadFramebuffer();
+    if (!t.id) return {};
+    rlEnableFramebuffer(t.id);
+    t.texture.id = rlLoadTexture(nullptr, w, h, PIXELFORMAT_UNCOMPRESSED_R16G16B16A16, 1);
+    t.texture.width = w;
+    t.texture.height = h;
+    t.texture.format = PIXELFORMAT_UNCOMPRESSED_R16G16B16A16;
+    t.texture.mipmaps = 1;
+    rlFramebufferAttach(t.id, t.texture.id, RL_ATTACHMENT_COLOR_CHANNEL0, RL_ATTACHMENT_TEXTURE2D, 0);
+    if (withDepth) {
+        t.depth.id = rlLoadTextureDepth(w, h, true);
+        t.depth.width = w;
+        t.depth.height = h;
+        t.depth.format = 19;
+        t.depth.mipmaps = 1;
+        rlFramebufferAttach(t.id, t.depth.id, RL_ATTACHMENT_DEPTH, RL_ATTACHMENT_RENDERBUFFER, 0);
+    }
+    bool ok = rlFramebufferComplete(t.id);
+    rlDisableFramebuffer();
+    if (!ok || !t.texture.id) {
+        UnloadRenderTexture(t);
+        return {};
+    }
+    SetTextureFilter(t.texture, TEXTURE_FILTER_BILINEAR);
+    SetTextureWrap(t.texture, TEXTURE_WRAP_CLAMP);
+    return t;
+}
+
+bool g_hdrOn = false, g_hdrFail = false, g_hdrActivePass = false;
+RenderTexture2D g_hdrScene{}, g_bloomA{}, g_bloomB{};
+Shader g_shBright{}, g_shBlur{}, g_shComp{};
+int g_blurTexel = -1, g_compBloom = -1, g_compExp = -1, g_compK = -1;
+
+void releaseHdrTargets() {
+    if (g_hdrScene.id) { UnloadRenderTexture(g_hdrScene); g_hdrScene = {}; }
+    if (g_bloomA.id) { UnloadRenderTexture(g_bloomA); g_bloomA = {}; }
+    if (g_bloomB.id) { UnloadRenderTexture(g_bloomB); g_bloomB = {}; }
+}
+bool ensureHdrResources() {
+    if (g_hdrFail) return false;
+    int w = GetRenderWidth(), h = GetRenderHeight();
+    if (w <= 0 || h <= 0) return false;
+    if (!shaderOk(g_shBright)) {
+        g_shBright = LoadShaderFromMemory(nullptr, BLOOM_BRIGHT_FS);
+        g_shBlur = LoadShaderFromMemory(nullptr, BLOOM_BLUR_FS);
+        g_shComp = LoadShaderFromMemory(nullptr, HDR_COMP_FS);
+        if (!shaderOk(g_shBright) || !shaderOk(g_shBlur) || !shaderOk(g_shComp)) {
+            if (shaderOk(g_shBright)) UnloadShader(g_shBright);
+            if (shaderOk(g_shBlur)) UnloadShader(g_shBlur);
+            if (shaderOk(g_shComp)) UnloadShader(g_shComp);
+            g_shBright = g_shBlur = g_shComp = {};
+            g_hdrFail = true;
+            return false;
+        }
+        g_blurTexel = GetShaderLocation(g_shBlur, "texel");
+        g_compBloom = GetShaderLocation(g_shComp, "bloomTex");
+        g_compExp = GetShaderLocation(g_shComp, "exposure");
+        g_compK = GetShaderLocation(g_shComp, "bloomK");
+    }
+    if (g_hdrScene.id == 0 || g_hdrScene.texture.width != w || g_hdrScene.texture.height != h) {
+        releaseHdrTargets();
+        g_hdrScene = makeHdrTarget(w, h, true);
+        int bw = std::max(16, w / 4), bh = std::max(16, h / 4);
+        g_bloomA = makeHdrTarget(bw, bh, false);
+        g_bloomB = makeHdrTarget(bw, bh, false);
+        if (!g_hdrScene.id || !g_bloomA.id || !g_bloomB.id) {
+            releaseHdrTargets();
+            g_hdrFail = true;
+            return false;
+        }
+    }
+    return true;
+}
+
+// Independent 3D spherical cloud shell shader (Earth, Venus, Titan)
+const char* CLOUD_VS = R"(#version 330
+in vec3 vertexPosition;
+uniform mat4 mvp;
+uniform mat4 matModel;
+out vec3 vDir;
+out vec3 vW;
+void main() {
+    vDir = normalize(vertexPosition);
+    vW = (matModel * vec4(vertexPosition, 1.0)).xyz;
+    gl_Position = mvp * vec4(vertexPosition, 1.0);
+}
+)";
+const char* CLOUD_FS = R"(#version 330
+in vec3 vDir;
+in vec3 vW;
+uniform vec3 sunDir;
+uniform mat4 bodyRot;
+uniform vec3 cloudCol;
+uniform float time;
+uniform float opacity;
+uniform float cover;
+uniform float lightScale;
+out vec4 finalColor;
+float chash(vec3 p) {
+    p = fract(p * vec3(443.8975, 397.2973, 491.1871));
+    p += dot(p.zxy, p.yxz + 19.19);
+    return fract(p.x * p.y * p.z);
+}
+float cnoise(vec3 p) {
+    vec3 i = floor(p), f = fract(p);
+    f = f * f * (3.0 - 2.0 * f);
+    float n000 = chash(i), n100 = chash(i + vec3(1, 0, 0)), n010 = chash(i + vec3(0, 1, 0)), n110 = chash(i + vec3(1, 1, 0));
+    float n001 = chash(i + vec3(0, 0, 1)), n101 = chash(i + vec3(1, 0, 1)), n011 = chash(i + vec3(0, 1, 1)), n111 = chash(i + vec3(1, 1, 1));
+    return mix(mix(mix(n000, n100, f.x), mix(n010, n110, f.x), f.y), mix(mix(n001, n101, f.x), mix(n011, n111, f.x), f.y), f.z);
+}
+float cfbm(vec3 p) {
+    float s = 0.0, a = 0.5;
+    for (int k = 0; k < 5; k++) { s += a * cnoise(p); p = p * 2.07 + vec3(3.1, 7.4, 2.9); a *= 0.5; }
+    return s;
+}
+void main() {
+    vec3 d = normalize(vDir);
+    // Subtle super-rotation wind drift + jet-stream shear by latitude
+    float drift = time * 0.0018;
+    float cd = cos(drift), sd = sin(drift);
+    vec3 dp = vec3(d.x * cd - d.y * sd, d.x * sd + d.y * cd, d.z);
+    // Swirl / weather-front domain warp
+    float swirl = cfbm(dp * 2.8 + vec3(0.0, 0.0, dp.z * 1.4));
+    vec3 wp = dp * vec3(4.2, 4.2, 5.4) + vec3(swirl * 1.35, -swirl * 1.15, swirl * 0.65);
+    float baseC = cfbm(wp);
+    float detailC = cfbm(wp * 2.6 + vec3(5.3, 1.9, 8.2));
+    // Equatorial trade-wind & mid-latitude storm band modulation
+    float latBand = 0.90 + 0.14 * cos(dp.z * 6.28318);
+    float density = smoothstep(cover - 0.18, cover + 0.30, (baseC * 0.72 + detailC * 0.28) * latBand);
+    if (density < 0.01) discard;
+    vec3 nw = normalize(mat3(bodyRot) * d);
+    float nl = dot(nw, sunDir);
+    // Smooth terminator with warm sunset/sunrise scattering along twilight band
+    float day = smoothstep(-0.14, 0.24, nl);
+    float twi = exp(-pow((nl + 0.02) / 0.11, 2.0));
+    vec3 lit = cloudCol * (0.28 + 0.92 * max(nl, 0.0)) * lightScale;
+    lit += vec3(1.0, 0.44, 0.18) * twi * 0.52 * lightScale;
+    // Slight sunlit silver-lining boost where cloud is wispy
+    vec3 V = normalize(-vW);
+    float fwd = pow(max(dot(-V, sunDir), 0.0), 5.0);
+    lit += cloudCol * fwd * (1.0 - density * 0.5) * day * 0.35;
+    vec3 nightCol = cloudCol * vec3(0.012, 0.018, 0.032);
+    vec3 col = mix(nightCol, lit, day);
+    // Soft limb fade so cloud deck blends seamlessly into atmospheric limb
+    float viewLimb = smoothstep(0.0, 0.24, abs(dot(nw, V)));
+    float a = density * opacity * mix(0.45, 1.0, viewLimb);
+    finalColor = vec4(col, clamp(a, 0.0, 0.92));
+}
+)";
+Shader g_cloudSh{};
+Material g_cloudMat{};
+int g_clSun = -1, g_clRot = -1, g_clCol = -1, g_clTime = -1, g_clOp = -1, g_clCov = -1, g_clLs = -1;
+bool g_cloudFail = false;
+
+bool ensureCloudShader() {
+    if (g_cloudFail) return false;
+    if (shaderOk(g_cloudSh)) return true;
+    g_cloudSh = LoadShaderFromMemory(CLOUD_VS, CLOUD_FS);
+    if (!shaderOk(g_cloudSh)) { g_cloudFail = true; return false; }
+    g_cloudSh.locs[SHADER_LOC_MATRIX_MODEL] = GetShaderLocation(g_cloudSh, "matModel");
+    g_clSun = GetShaderLocation(g_cloudSh, "sunDir");
+    g_clRot = GetShaderLocation(g_cloudSh, "bodyRot");
+    g_clCol = GetShaderLocation(g_cloudSh, "cloudCol");
+    g_clTime = GetShaderLocation(g_cloudSh, "time");
+    g_clOp = GetShaderLocation(g_cloudSh, "opacity");
+    g_clCov = GetShaderLocation(g_cloudSh, "cover");
+    g_clLs = GetShaderLocation(g_cloudSh, "lightScale");
+    g_cloudMat = LoadMaterialDefault();
+    g_cloudMat.shader = g_cloudSh;
+    return true;
+}
+
+// Procedural angular planetary rock / boulder mesh (cached once)
+Mesh g_rockMesh{};
+void ensureRockMesh() {
+    if (g_rockMesh.vaoId) return;
+    const int R = 6, S = 8;
+    std::vector<Vector3> P, N;
+    std::vector<Vector2> T;
+    std::vector<unsigned short> I;
+    for (int r = 0; r <= R; r++) {
+        float th = PI * r / R;
+        for (int s = 0; s <= S; s++) {
+            float ph = 2.0f * PI * s / S;
+            float x = sinf(th) * cosf(ph), y = sinf(th) * sinf(ph), z = cosf(th);
+            // Angular faceted volcanic/basalt rock perturbation
+            float d = 1.0f + 0.19f * sinf(x * 3.7f + y * 2.1f) + 0.14f * cosf(z * 4.3f - x * 2.9f) + 0.09f * sinf(y * 5.5f + z * 3.1f);
+            if (z < 0.0f) z *= 0.65f; // flatter base seated into the soil
+            P.push_back({x * d, y * d, z * d});
+            N.push_back({0, 0, 0});
+            T.push_back({(float)s / S, (float)r / R});
+        }
+    }
+    for (int r = 0; r < R; r++)
+        for (int s = 0; s < S; s++) {
+            int a = r * (S + 1) + s, b = a + 1, c = a + S + 1, d = c + 1;
+            I.push_back((unsigned short)a); I.push_back((unsigned short)c); I.push_back((unsigned short)d);
+            I.push_back((unsigned short)a); I.push_back((unsigned short)d); I.push_back((unsigned short)b);
+        }
+    for (size_t t = 0; t + 2 < I.size(); t += 3) {
+        Vector3 a = P[I[t]], b = P[I[t + 1]], c = P[I[t + 2]];
+        Vector3 n = Vector3CrossProduct(Vector3Subtract(b, a), Vector3Subtract(c, a));
+        for (int j = 0; j < 3; j++) N[I[t + j]] = Vector3Add(N[I[t + j]], n);
+    }
+    for (auto& n : N) n = Vector3Length(n) > 1e-6f ? Vector3Normalize(n) : Vector3{0, 0, 1};
+    g_rockMesh = allocMesh((int)P.size(), (int)I.size() / 3);
+    for (size_t i = 0; i < P.size(); i++) {
+        g_rockMesh.vertices[i * 3] = P[i].x; g_rockMesh.vertices[i * 3 + 1] = P[i].y; g_rockMesh.vertices[i * 3 + 2] = P[i].z;
+        g_rockMesh.normals[i * 3] = N[i].x; g_rockMesh.normals[i * 3 + 1] = N[i].y; g_rockMesh.normals[i * 3 + 2] = N[i].z;
+        g_rockMesh.texcoords[i * 2] = T[i].x; g_rockMesh.texcoords[i * 2 + 1] = T[i].y;
+    }
+    for (size_t i = 0; i < I.size(); i++) g_rockMesh.indices[i] = I[i];
+    UploadMesh(&g_rockMesh, false);
+}
+} // namespace
+
+bool setHdrBloom(bool on) {
+    if (!on) {
+        g_hdrOn = false;
+        g_hdrActivePass = false;
+        releaseHdrTargets();
+        return true;
+    }
+    g_hdrOn = ensureHdrResources();
+    return g_hdrOn;
+}
+bool hdrBloomActive() { return g_hdrOn && !g_hdrFail; }
+unsigned currentHdrFbo() { return g_hdrActivePass ? g_hdrScene.id : 0u; }
+int currentHdrWidth() { return g_hdrActivePass ? g_hdrScene.texture.width : GetRenderWidth(); }
+int currentHdrHeight() { return g_hdrActivePass ? g_hdrScene.texture.height : GetRenderHeight(); }
+
+bool beginHdrPass() {
+    if (!g_hdrOn || !ensureHdrResources()) return false;
+    g_hdrActivePass = true;
+    if (shipHdrPass >= 0) setI(shipShader, shipHdrPass, 1);
+    BeginTextureMode(g_hdrScene);
+    rlScalef(g_uiScale, g_uiScale, 1.0f);
+    return true;
+}
+
+void endHdrPass(float exposure, float bloomStrength) {
+    if (!g_hdrActivePass) return;
+    EndTextureMode();
+    g_hdrActivePass = false;
+    if (shipHdrPass >= 0) setI(shipShader, shipHdrPass, 0);
+    int bw = g_bloomA.texture.width, bh = g_bloomA.texture.height;
+    int sw = g_hdrScene.texture.width, sh = g_hdrScene.texture.height;
+    // 1. Bright-pass extract into quarter-res g_bloomA
+    BeginTextureMode(g_bloomA);
+    ClearBackground(BLACK);
+    BeginShaderMode(g_shBright);
+    DrawTexturePro(g_hdrScene.texture, {0, 0, (float)sw, -(float)sh}, {0, 0, (float)bw, (float)bh}, {0, 0}, 0, WHITE);
+    EndShaderMode();
+    EndTextureMode();
+    // 2. Two iterations of separable 9-tap Gaussian blur (H -> V)
+    for (int it = 0; it < 2; it++) {
+        Vector2 txH{1.0f / std::max(1, bw), 0.0f};
+        BeginTextureMode(g_bloomB);
+        ClearBackground(BLACK);
+        SetShaderValue(g_shBlur, g_blurTexel, &txH, SHADER_UNIFORM_VEC2);
+        BeginShaderMode(g_shBlur);
+        DrawTexturePro(g_bloomA.texture, {0, 0, (float)bw, -(float)bh}, {0, 0, (float)bw, (float)bh}, {0, 0}, 0, WHITE);
+        EndShaderMode();
+        EndTextureMode();
+
+        Vector2 txV{0.0f, 1.0f / std::max(1, bh)};
+        BeginTextureMode(g_bloomA);
+        ClearBackground(BLACK);
+        SetShaderValue(g_shBlur, g_blurTexel, &txV, SHADER_UNIFORM_VEC2);
+        BeginShaderMode(g_shBlur);
+        DrawTexturePro(g_bloomB.texture, {0, 0, (float)bw, -(float)bh}, {0, 0, (float)bw, (float)bh}, {0, 0}, 0, WHITE);
+        EndShaderMode();
+        EndTextureMode();
+    }
+    // 3. Composite HDR scene + bloom + auto-exposure + filmic roll-off to screen
+    float expC = std::clamp(exposure, 0.55f, 1.45f);
+    float bk = std::clamp(bloomStrength, 0.0f, 0.8f);
+    SetShaderValue(g_shComp, g_compExp, &expC, SHADER_UNIFORM_FLOAT);
+    SetShaderValue(g_shComp, g_compK, &bk, SHADER_UNIFORM_FLOAT);
+    BeginShaderMode(g_shComp);
+    SetShaderValueTexture(g_shComp, g_compBloom, g_bloomA.texture);
+    DrawTexturePro(g_hdrScene.texture, {0, 0, (float)sw, -(float)sh}, {0, 0, (float)sw, (float)sh}, {0, 0}, 0, WHITE);
+    EndShaderMode();
+    rlScalef(g_uiScale, g_uiScale, 1.0f);
+}
+
+void drawCloudLayer(const Universe& U, int body, const Vec3d& center, double radiusUnits, const Mat3d& rot,
+                    const Vec3d& sunDir, double camAltMeters, float lightScale) {
+    if (g_shadowPass) return;
+    const Body& b = U.bodies[body];
+    if (b.isStar || b.gasGiant || b.atmTop <= 0) return;
+    // Only dense-atmosphere worlds get an independent 3D cloud deck (Earth, Venus, Titan)
+    bool isEarth = (b.surf == Surf::Earth);
+    bool isVenus = (b.name == "Venus");
+    bool isTitan = (b.name == "Titan");
+    if (!isEarth && !isVenus && !isTitan) return;
+    if (!ensureCloudShader()) return;
+
+    double cloudAlt = isEarth ? 9200.0 : isVenus ? 54000.0 : 42000.0;
+    double scale = radiusUnits / std::max(b.radius, 1.0);
+    double rCloud = radiusUnits + cloudAlt * scale;
+    // Smoothly fade when passing directly through the cloud shell (±1.8 km) so there is never a hard clipping seam
+    double distFromDeck = std::fabs(camAltMeters - cloudAlt);
+    float altFade = (float)std::clamp((distFromDeck - 450.0) / 1800.0, 0.0, 1.0);
+    if (altFade <= 0.01f) return;
+    // When looking up from low altitude on Earth, keep scattered overhead clouds subtle and natural
+    float baseOp = isEarth ? (camAltMeters < cloudAlt ? 0.50f : 0.78f) : (isVenus ? 0.84f : 0.64f);
+    float cover = isEarth ? 0.49f : (isVenus ? 0.24f : 0.34f);
+    Vector3 col = isEarth ? Vector3{0.97f, 0.98f, 1.00f} : (isVenus ? Vector3{0.95f, 0.88f, 0.72f} : Vector3{0.86f, 0.68f, 0.42f});
+
+    setV3(g_cloudSh, g_clSun, norm(sunDir));
+    SetShaderValueMatrix(g_cloudSh, g_clRot, toMatrix(rot));
+    setV3(g_cloudSh, g_clCol, col);
+    setF(g_cloudSh, g_clTime, (float)g_seaT);
+    setF(g_cloudSh, g_clOp, baseOp * altFade);
+    setF(g_cloudSh, g_clCov, cover);
+    setF(g_cloudSh, g_clLs, lightScale);
+
+    BeginBlendMode(BLEND_ALPHA);
+    rlDisableDepthMask();
+    rlDisableBackfaceCulling();
+    DrawMesh(sphereMesh, g_cloudMat, toMatrix(rot, center, rCloud, rCloud, rCloud));
+    rlEnableBackfaceCulling();
+    rlEnableDepthMask();
+    EndBlendMode();
+}
+
+void drawGroundScatter(const Universe& U, int body, const Vec3d& camRel, const Mat3d& rot, const Vec3d& sunDir,
+                       float light, float ambient, double camAboveGround, const Vec3d* avoidPos, const double* avoidRad, int avoidN) {
+    const Body& b = U.bodies[body];
+    if (b.isStar || b.gasGiant || camAboveGround > 280.0 || !terrain::map(body)) return;
+    ensureRockMesh();
+    DrawCtx c;
+    c.base = MatrixIdentity();
+    c.lightDir = sunDir;
+    c.light = light;
+    c.camPos = {0, 0, 0};
+    c.ambient = ambient;
+    setV3(shipShader, shipLight, sunDir);
+    setF(shipShader, shipLightI, light);
+    setF(shipShader, shipAmbient, ambient);
+    setV3(shipShader, shipCamPos, Vec3d{0, 0, 0});
+
+    // Body-fixed local tangent frame around camera's nadir point
+    Mat3d RT = rot.T();
+    Vec3d uBF = norm(RT * camRel);
+    // Deterministic local grid quantized in body-fixed lat/lon so rocks NEVER slide as the camera moves!
+    double latC = std::asin(clampd(uBF.z, -1.0, 1.0));
+    double lonC = std::atan2(uBF.y, uBF.x);
+    double cosLat = std::max(0.15, std::cos(latC));
+    const double cellM = 16.0;
+    double dLat = cellM / b.radius;
+    double dLon = cellM / (b.radius * cosLat);
+    int iLat0 = (int)std::floor(latC / dLat);
+    int iLon0 = (int)std::floor(lonC / dLon);
+    auto hashU = [](uint64_t x) -> float {
+        x = (x ^ (x >> 30)) * 0xbf58476d1ce4e5b9ULL;
+        x = (x ^ (x >> 27)) * 0x94d049bb133111ebULL;
+        x = x ^ (x >> 31);
+        return (float)(x & 0xFFFFFFu) / 16777215.0f;
+    };
+    auto ch = [](float v) { return (unsigned char)std::clamp(v * 255.f, 22.f, 230.f); };
+    // Natural body-matched basalt/regolith rock tint
+    float baseR = b.colA.x * 0.62f + b.colB.x * 0.25f + 0.08f;
+    float baseG = b.colA.y * 0.62f + b.colB.y * 0.25f + 0.08f;
+    float baseB = b.colA.z * 0.62f + b.colB.z * 0.25f + 0.08f;
+    FinScope fin(FIN_CONCRETE);
+    const int RAD = 7;
+    for (int dy = -RAD; dy <= RAD; dy++) {
+        for (int dx = -RAD; dx <= RAD; dx++) {
+            int gx = iLon0 + dx, gy = iLat0 + dy;
+            uint64_t key = ((uint64_t)(uint32_t)gx << 32) ^ (uint64_t)(uint32_t)gy ^ ((uint64_t)body * 0x9e3779b97f4a7c15ULL);
+            float dens = hashU(key + 1u);
+            int count = dens > 0.72f ? 2 : (dens > 0.34f ? 1 : 0);
+            for (int k = 0; k < count; k++) {
+                uint64_t hk = key + (uint64_t)k * 1315423911ULL;
+                double lat = (gy + 0.1 + 0.8 * hashU(hk + 7u)) * dLat;
+                double lon = (gx + 0.1 + 0.8 * hashU(hk + 13u)) * dLon;
+                if (std::fabs(lat) > PI * 0.495) continue;
+                Vec3d dirBF{std::cos(lat) * std::cos(lon), std::cos(lat) * std::sin(lon), std::sin(lat)};
+                double h = terrain::height(body, dirBF);
+                if (b.surf == Surf::Earth && h < 1.2) continue; // skip ocean / beach surf
+                Vec3d posW = rot * (dirBF * (b.radius + h)) - camRel;
+                double dist = len(posW);
+                if (dist > 125.0 || dist < 1.2) continue;
+                bool skip = false;
+                for (int ai = 0; ai < avoidN; ai++) {
+                    if (len(posW - avoidPos[ai]) < avoidRad[ai]) { skip = true; break; }
+                }
+                if (skip) continue;
+                float rSz = 0.18f + 1.35f * std::pow(hashU(hk + 29u), 2.3f);
+                // Fade distant rocks smoothly down in size so they never pop in
+                float distScale = 1.0f - (float)std::clamp((dist - 80.0) / 45.0, 0.0, 1.0);
+                rSz *= distScale;
+                if (rSz < 0.08f) continue;
+                float sx = rSz * (0.75f + 0.65f * hashU(hk + 41u));
+                float sy = rSz * (0.75f + 0.65f * hashU(hk + 53u));
+                float sz = rSz * (0.42f + 0.45f * hashU(hk + 67u));
+                Vec3d upW = norm(rot * dirBF);
+                Vec3d e1 = anyPerp(upW), e2 = cross(upW, e1);
+                double yaw = hashU(hk + 83u) * TAU;
+                Mat3d rockR = Mat3d::fromCols(e1 * std::cos(yaw) + e2 * std::sin(yaw),
+                                              e2 * std::cos(yaw) - e1 * std::sin(yaw), upW);
+                float tone = 0.74f + 0.38f * hashU(hk + 97u);
+                Color rc{ch(baseR * tone), ch(baseG * tone), ch(baseB * tone), 255};
+                g_uv = {rSz * 2.5f, rSz * 2.5f};
+                g_scale = {sx, sy, sz};
+                piece(c, g_rockMesh, toMatrix(rockR, posW + upW * (sz * 0.25), sx, sy, sz), rc, 0.f);
+            }
+        }
+    }
+}
+
+void drawSmokePuff(Vector3 pos, float size, Color c, bool additive) {
+    if (g_shadowPass || c.a == 0 || size <= 0.01f) return;
+    ensureSmokeTex();
+    BeginBlendMode(additive ? BLEND_ADDITIVE : BLEND_ALPHA);
+    rlDisableDepthMask();
+    facingBillboard(g_smokeTex, pos, size, c);
+    rlDrawRenderBatchActive();
+    rlEnableDepthMask();
+    EndBlendMode();
+}
+
 namespace {
 void trimExtraCaches() {
     for (auto& kv : airfoilCache) UnloadMesh(kv.second);
@@ -5669,6 +6615,13 @@ void trimExtraCaches() {
 void shutdownExtra() {
     trimExtraCaches();
     releaseShadowMap();
+    releaseHdrTargets();
+    if (shaderOk(g_shBright)) { UnloadShader(g_shBright); g_shBright = {}; }
+    if (shaderOk(g_shBlur)) { UnloadShader(g_shBlur); g_shBlur = {}; }
+    if (shaderOk(g_shComp)) { UnloadShader(g_shComp); g_shComp = {}; }
+    if (shaderOk(g_cloudSh)) { UnloadShader(g_cloudSh); g_cloudSh = {}; }
+    if (g_smokeTex.id) { UnloadTexture(g_smokeTex); g_smokeTex = {}; }
+    if (g_rockMesh.vaoId) { UnloadMesh(g_rockMesh); g_rockMesh = {}; }
     if (shaderOk(g_depthSh)) { UnloadShader(g_depthSh); g_depthSh = {}; }
     for (Texture2D& t : g_baseTex)
         if (t.id) { UnloadTexture(t); t = {}; }

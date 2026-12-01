@@ -1943,6 +1943,20 @@ const E TABLE[] = {
     {"109P. Parent of the Perseid meteor shower.", "109P。ペルセウス座流星群の母天体。", "109P. Ursprung der Perseiden."},
     {"21P. Parent of the Draconid meteor shower.", "21P。10 月りゅう座流星群の母天体。", "21P. Ursprung der Draconiden."},
     {"Asteroid belt and Kuiper belt on the map", "マップに小惑星帯とカイパーベルトを表示", "Asteroidengürtel und Kuipergürtel auf der Karte"},
+    // ---------------- v1.3.0-beta.2 immersion, cameras, HDR bloom & real spacecraft parts
+    {"HDR bloom & auto-exposure", "HDR ブルームと自動露出", "HDR-Bloom & automatische Belichtung"},
+    {"Soft highlight bloom around engine plumes, sun glints, floodlights and entry plasma, with automatic exposure between bright dayside and dark space.", "エンジン噴煙・太陽反射・投光器・大気圏突入プラズマに自然なブルームを加え、昼側と暗黒宇宙の間で露出と星の明るさを自動適応させます。", "Weicher Bloom um Triebwerksstrahlen, Sonnenreflexe, Flutlichter und Eintrittsplasma mit automatischer Belichtung zwischen heller Tagseite und dunklem Raum."},
+    {"Camera mode", "カメラモード", "Kameramodus"},
+    {"camera", "カメラ", "Kamera"},
+    {"Camera: Orbit", "カメラ: 周回", "Kamera: Orbit"},
+    {"Camera: Ground tracking", "カメラ: 地上追跡", "Kamera: Bodenverfolgung"},
+    {"Camera: Onboard", "カメラ: オンボード", "Kamera: Bordkamera"},
+    {"Gold Kapton MLI", "ゴールドカプトン MLI (断熱箔)", "Gold-Kapton-MLI"},
+    {"Silver Mylar MLI", "シルバーマイラー MLI (断熱箔)", "Silber-Mylar-MLI"},
+    {"High-Gain Dish HGA-2.2", "高利得パラボラアンテナ HGA-2.2", "Hochgewinn-Parabolantenne HGA-2.2"},
+    {"2.2 m parabolic high-gain deep-space dish antenna with tripod feed horn and subreflector (radial). Draws 25 W.", "直径 2.2 m の深宇宙用パラボラアンテナ。三脚フィードホーンと副反射鏡を備える (側面取付)。消費電力 25 W。", "2,2 m Parabolantenne für Tiefraummissionen mit Dreibein-Speisehorn und Subreflektor (radial). Verbraucht 25 W."},
+    {"Titanium Grid Fin GF-1", "チタングリッドフィン GF-1", "Titan-Gitterflosse GF-1"},
+    {"Forged titanium lattice aerodynamic grid fin for reusable booster re-entry stability and braking (radial).", "再使用型ブースターの大気圏再突入時の空力安定・減速用 鍛造チタン製格子状グリッドフィン (側面取付)。", "Geschmiedete Titan-Gitterflosse zur aerodynamischen Stabilisierung und Bremsung wiederverwendbarer Booster (radial)."},
 };
 // clang-format on
 

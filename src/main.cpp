@@ -263,6 +263,7 @@ int main(int argc, char** argv) {
     if (app.physicalShading) app.physicalShading = gfx::setPhysicalShading(true);
     gfx::setShadows(app.realShadows, app.shadowQuality);
     if (app.craftTextures) app.craftTextures = gfx::setCraftTextures(true, app.craftTexQuality);
+    app.hdrBloom = gfx::setHdrBloom(app.hdrBloom) && app.hdrBloom;
     ui::setClickHook([] { sfx::play(sfx::Ev::Click); });
     gpumon::start();
     Settings def;

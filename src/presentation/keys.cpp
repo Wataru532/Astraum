@@ -42,6 +42,7 @@ const Info INFO[N] = {
     {"hyperspace",     "Hyperspace",            Flight, {K(KEY_Y), NONE}},
     {"mission_log",    "Mission log",           Flight, {K(KEY_O), NONE}},
     {"night_vision",   "Night vision",          Flight, {K(KEY_V), NONE}},
+    {"camera_mode",    "Camera mode",           Flight, {K(KEY_F4), K(KEY_RIGHT_BRACKET)}},
     {"flaps",          "Flaps (next setting)",  Flight, {K(KEY_F), NONE}},
     {"bay_doors",      "Payload bay doors",     Flight, {K(KEY_C), NONE}},
     {"payload_release","Release payload",       Flight, {NONE, NONE}},

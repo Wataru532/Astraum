@@ -24,6 +24,9 @@ const Substance MATERIALS[] = {
     // window panes: fused silica / aluminosilicate glass (the orbiter's outer panes take the entry heating of the
     // forward fuselage); also acrylic canopies (appended)
     {"Glass (fused silica)", 2200, 1.0e6, {40, 52, 62, 255}},
+    // spacecraft multi-layer thermal insulation blankets (appended: materials are saved by index)
+    {"Gold Kapton MLI", 1200, 1.2e5, {236, 178, 42, 255}},
+    {"Silver Mylar MLI", 1200, 1.2e5, {226, 232, 240, 255}},
 };
 const int MATERIAL_COUNT = sizeof(MATERIALS) / sizeof(MATERIALS[0]);
 static const int MAT_PICA = 6;
@@ -1584,12 +1587,24 @@ Component makeComponent(Func f, int def) {
     const PartDef* d = (def >= 0 && def < (int)CATALOG.defs.size()) ? &CATALOG.defs[def] : nullptr;
     if (d) c.name = d->name;
     switch (f) {
-    case Func::Structure: c.shape = Shape::Box; c.dims = {1, 1, 1}; c.wall = 0.005; break;
+    case Func::Structure:
+        c.shape = Shape::Box; c.dims = {1, 1, 1}; c.wall = 0.005;
+        if (d && d->kind == PK::Antenna) {
+            c.shape = Shape::Cylinder; c.dims = {d->diam * 0.5, d->diam * 0.5, d->length};
+            c.color = d->color; c.material = 0; c.massOverride = d->dryMass;
+        } else if (d && d->kind == PK::GridFin) {
+            c.shape = Shape::Box; c.dims = {d->length, d->diam, 0.22};
+            c.color = d->color; c.material = 1; c.hollow = false; c.massOverride = d->dryMass;
+        } else if (d && d->kind == PK::NoseCone) {
+            c.shape = Shape::Cylinder; c.dims = {d->diam * 0.5, 0.0, 1.5 * d->diam};
+            c.color = d->color; c.material = 0;
+        }
+        break;
     case Func::Tank: c.shape = Shape::Cylinder; c.dims = {1.25, 1.25, 4}; c.wall = 0.004; c.prop = Prop::Kerolox; c.color = propColor(c.prop); break;
     case Func::Wing: c.shape = Shape::Airfoil; c.dims = {4, 1.5, 0.12}; c.material = 3; c.hollow = false; c.color = MATERIALS[3].color; break;
     case Func::HeatShield: c.shape = Shape::Cylinder; c.dims = {1.95, 1.95, 0.45}; c.material = MAT_PICA; c.hollow = false; c.color = MATERIALS[MAT_PICA].color; break;
     // a window: a thin pane lying on the hull (local z: its outward normal); it is drawn into the surfaces around it
-    case Func::Window: c.shape = Shape::Box; c.dims = {0.6, 0.45, 0.02}; c.material = MATERIAL_COUNT - 1; c.hollow = false; c.color = Rgba8{28, 30, 34, 255}; c.rim = 0.04; break;
+    case Func::Window: c.shape = Shape::Box; c.dims = {0.6, 0.45, 0.02}; c.material = MAT_GLASS; c.hollow = false; c.color = Rgba8{28, 30, 34, 255}; c.rim = 0.04; break;
     // a payload bay: the box of its inside (local +Y: the doors), opened in space to release or take in payloads
     case Func::CargoBay: c.shape = Shape::Box; c.dims = {4.6, 4.0, 18.3}; c.wall = 0.003; c.hollow = true; c.color = Rgba8{236, 236, 232, 255}; break;
     default:
@@ -1834,6 +1849,28 @@ Craft craftFromDesign(const Design& d) {
                 r.pos = rotZ(a0) * mid;
                 double beta = std::atan2(dd.x, dd.z);
                 r.rotDeg = {0, beta / DEG, a0 / DEG};
+                break;
+            }
+            case PK::Antenna: {
+                r.func = Func::Structure;
+                r.shape = Shape::Cylinder;
+                r.dims = {rd.diam * 0.5, rd.diam * 0.5, rd.length};
+                r.material = 0;
+                r.massOverride = rd.dryMass;
+                r.pos = at(rMid + 0.35 + rd.length * 0.5, zc);
+                // Face dish outward radially (+Z local points along radial +X)
+                r.rotDeg = {0, 90.0, a0 / DEG};
+                break;
+            }
+            case PK::GridFin: {
+                r.func = Func::Structure;
+                r.shape = Shape::Box;
+                r.dims = {rd.length, rd.diam, 0.22};
+                r.material = 1; // Titanium Ti-6Al-4V
+                r.hollow = false;
+                r.massOverride = rd.dryMass;
+                r.pos = at(rMid + 0.28 + rd.length * 0.5, zb[i] + g.height * 0.85 + ra.offset);
+                r.rotDeg = {0, 0, a0 / DEG};
                 break;
             }
             case PK::SRB: {

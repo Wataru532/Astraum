@@ -1342,6 +1342,14 @@ void icon(Icon ic, Rectangle r, Color c) {
         DrawRing({x + 0.80f * w, y + 0.18f * h}, 0.06f * w, 0.13f * w, 200, 340, 10, c);
         break;
     }
+    case Icon::Camera: {
+        // clean vector camera silhouette with lens and top viewfinder
+        DrawRectangleRoundedLinesEx({x + 0.08f * w, y + 0.28f * h, 0.84f * w, 0.56f * h}, 0.22f, 6, t, c);
+        DrawRectangleRounded({x + 0.30f * w, y + 0.16f * h, 0.28f * w, 0.14f * h}, 0.3f, 4, c);
+        DrawRing({x + 0.50f * w, y + 0.56f * h}, 0.14f * w, 0.22f * w, 0, 360, 24, c);
+        DrawCircleV({x + 0.50f * w, y + 0.56f * h}, 0.06f * w, c);
+        break;
+    }
     case Icon::Cube: {
         Vector2 a{x + 0.5f * w, y + 0.08f * h}, b{x + 0.9f * w, y + 0.28f * h}, cc{x + 0.5f * w, y + 0.48f * h}, d{x + 0.1f * w, y + 0.28f * h};
         Vector2 b2{x + 0.9f * w, y + 0.72f * h}, c2{x + 0.5f * w, y + 0.92f * h}, d2{x + 0.1f * w, y + 0.72f * h};

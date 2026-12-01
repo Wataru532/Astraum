@@ -18,7 +18,9 @@ enum class PK {
     CMG, Battery, Solar, RTG, Reactor, Sail, Legs, Hyperdrive, RCS, Fairing,
     Rotor, Jet, Wheel, // aircraft (CAD designer)
     Docking,          // (appended)
-    Module            // surface base module (habitat, greenhouse, ISRU plant, surface power): built into a base on landing
+    Module,           // surface base module (habitat, greenhouse, ISRU plant, surface power): built into a base on landing
+    Antenna,          // high-gain parabolic dish antenna (radial/top spacecraft telemetry)
+    GridFin           // forged titanium aerodynamic grid fin (booster descent stability / braking)
 };
 enum class Cat { Command = 0, Propellant, Engines, Structure, Power, Control, Utility, Fun, Aircraft, Base, COUNT };
 // air-breathing engine cycles (PK::Jet)

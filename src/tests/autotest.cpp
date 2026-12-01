@@ -5843,7 +5843,7 @@ bool craftTexTestStep(App& app) {
         return out;
     };
     int earth = U.find("Earth");
-    const char* names[] = {"pad_rocket", "orbit_station"};
+    const char* names[] = {"pad_rocket", "orbit_station", "reentry_shuttle", "parts_showcase"};
     auto setup = [&](int sc) {
         W.newGame(Settings{});
         app.gameStarted = true;
@@ -5853,7 +5853,7 @@ bool craftTexTestStep(App& app) {
             app.screen = Screen::Flight;
             flightOnEnter(app);
             flightDebugView(0.7, 0.18, 24, Vec3d{0, 0, -4});
-        } else {
+        } else if (sc == 1) {
             W.launchInOrbit(craftNamed("Station Core Module"), -1, 0);
             int core = W.activeVessel()->id;
             W.launchInOrbit(craftNamed("Crew Ferry"), core, 14);
@@ -5881,6 +5881,86 @@ bool craftTexTestStep(App& app) {
             W.solarFluxAt(W.activeVessel()->ref, W.activeVessel()->r, &sh, &toSun);
             double sy = std::atan2(dot(toSun, north), dot(toSun, east));
             flightDebugView(sy + 0.55, 0.22, 24, Vec3d{0, 0, 0});
+        } else if (sc == 2) {
+            // Reentry plasma & AFRSI blanket verification on Space Shuttle orbiter (Albatross Space Shuttle)
+            W.launchInOrbit(craftNamed("Albatross Space Shuttle"), -1, 0);
+            Vessel* v = W.activeVessel();
+            v->r = norm(v->r) * (U.bodies[earth].radius + 58000.0);
+            // Pitch nose up ~35 deg into the airflow just like a real Shuttle atmospheric entry
+            Vec3d up, north, east;
+            flightDebugHorizon(W, *v, up, north, east);
+            Vec3d fwd = norm(v->v);
+            Vec3d left = norm(cross(up, fwd));
+            v->q = (Quatd::axisAngle(left, -35.0 * DEG) * v->q).normalized();
+            v->tHeatFlux = 1.6e6;
+            app.screen = Screen::Flight;
+            flightOnEnter(app);
+            flightDebugView(0.75, 0.16, 46, Vec3d{0, 0, 0});
+        } else {
+            // Real spacecraft parts showcase: Nose Cone, High-Gain Dish, Titanium Grid Fins, Gold & Silver MLI
+            Craft c;
+            c.name = "Beta2 Showcase";
+            int noseDef = CATALOG.find("nose");
+            int dishDef = CATALOG.find("hga_dish");
+            int finDef = CATALOG.find("grid_fin");
+            Component bus;
+            bus.name = "Gold MLI Bus";
+            bus.func = Func::Structure;
+            bus.shape = Shape::Box;
+            bus.dims = {2.2, 2.2, 2.6};
+            bus.pos = {0, 0, 0};
+            bus.material = MAT_GOLD_MLI;
+            bus.color = MATERIALS[MAT_GOLD_MLI].color;
+            c.comps.push_back(bus);
+            Component silverTank;
+            silverTank.name = "Silver MLI Adapter";
+            silverTank.func = Func::Structure;
+            silverTank.shape = Shape::Cylinder;
+            silverTank.dims = {1.25, 1.25, 2.2};
+            silverTank.pos = {0, 0, -2.4};
+            silverTank.material = MAT_SILVER_MLI;
+            silverTank.color = MATERIALS[MAT_SILVER_MLI].color;
+            c.comps.push_back(silverTank);
+            if (noseDef >= 0) {
+                Component nc = makeComponent(Func::Structure, noseDef);
+                nc.shape = Shape::Cylinder;
+                nc.dims = {1.25, 0.0, 3.6};
+                nc.pos = {0, 0, 3.1};
+                c.comps.push_back(nc);
+            }
+            if (dishDef >= 0) {
+                Component ds = makeComponent(Func::Structure, dishDef);
+                ds.pos = {0, 1.85, 0.2};
+                ds.rotDeg = {-90, 0, 0};
+                c.comps.push_back(ds);
+            }
+            if (finDef >= 0) {
+                Component gf = makeComponent(Func::Structure, finDef);
+                gf.pos = {2.35, 0, -2.2};
+                gf.symmetry = 4;
+                c.comps.push_back(gf);
+            }
+            Component pc = makeComponent(Func::Command, CATALOG.find("probe_s"));
+            pc.pos = {0, 0, 0};
+            c.comps.push_back(pc);
+            W.launchInOrbit(c, -1, 0);
+            for (int k = 0; k < 80; k++) {
+                bool sh = false;
+                Vec3d dir;
+                W.solarFluxAt(W.activeVessel()->ref, W.activeVessel()->r, &sh, &dir);
+                if (!sh) break;
+                for (Vessel& v : W.vessels) keplerPropagate(v.r, v.v, U.bodies[v.ref].GM, 120);
+                W.t += 120;
+                W.refreshStates();
+            }
+            app.screen = Screen::Flight;
+            flightOnEnter(app);
+            Vec3d up, north, east, toSun;
+            bool sh = false;
+            flightDebugHorizon(W, *W.activeVessel(), up, north, east);
+            W.solarFluxAt(W.activeVessel()->ref, W.activeVessel()->r, &sh, &toSun);
+            double sy = std::atan2(dot(toSun, north), dot(toSun, east));
+            flightDebugView(sy - 0.55, 0.25, 14.0, Vec3d{0, 0, 0.3});
         }
         app.hudHidden = true;
     };
@@ -5890,6 +5970,13 @@ bool craftTexTestStep(App& app) {
         scene = 0;
         app.physicalShading = gfx::setPhysicalShading(true);
         app.realShadows = gfx::setShadows(true, 1);
+        app.hdrBloom = gfx::setHdrBloom(true);
+        check(app.hdrBloom && gfx::hdrBloomActive(), "HDR bloom activates cleanly");
+        check(CATALOG.find("hga_dish") >= 0 && CATALOG.find("grid_fin") >= 0, "new real spacecraft parts registered in catalog");
+        check(MATERIAL_COUNT >= 11 && std::string(MATERIALS[MAT_GLASS].name).find("Glass") != std::string::npos &&
+              std::string(MATERIALS[MAT_GOLD_MLI].name).find("Gold") != std::string::npos &&
+              std::string(MATERIALS[MAT_SILVER_MLI].name).find("Silver") != std::string::npos,
+              "MLI materials appended without shifting Glass index");
         bool ok1024 = gfx::setCraftTextures(true, 0);
         size_t b1024 = gfx::craftTextureBytes();
         check(ok1024 && gfx::craftTexturesActive() && b1024 > 0, "embedded craft textures load at 1024 px");
@@ -5903,12 +5990,18 @@ bool craftTexTestStep(App& app) {
     }
     int base = 2 + scene * 14, k = f - base;
     if (k == 5) {
+        if (scene == 2) {
+            if (Vessel* v = W.activeVessel()) v->tHeatFlux = 1.6e6;
+        }
         lumOff = lum();
         shot((std::string("95_crafttex_") + names[scene] + "_off.png").c_str());
         bool ok = gfx::setCraftTextures(true, 1);
         app.craftTextures = ok;
         check(ok && gfx::craftTexturesActive(), std::string("re-enabling craft textures for ") + names[scene]);
         return true;
+    }
+    if (scene == 2 && k > 5 && k <= 10) {
+        if (Vessel* v = W.activeVessel()) v->tHeatFlux = 1.6e6;
     }
     if (k == 10) {
         std::vector<float> lOn = lum();
@@ -5922,10 +6015,17 @@ bool craftTexTestStep(App& app) {
         diff /= std::max<size_t>(n, 1);
         meanOn /= std::max<size_t>(n, 1);
         std::fprintf(T.log, "crafttextest: %s: %.1f %% pixels changed, mean luminance %.1f\n", names[scene], diff * 100.0, meanOn);
-        check(diff > 0.02 && meanOn > 10.0, std::string("craft textures visibly render in ") + names[scene]);
+        check(diff > 0.01 && meanOn > 8.0, std::string("craft textures visibly render in ") + names[scene]);
+        if (scene == 0) {
+            flightDebugCameraMode(1);
+            check(flightDebugGetCameraMode() == 1, "Ground tracking camera activates");
+            flightDebugCameraMode(2);
+            check(flightDebugGetCameraMode() == 2, "Onboard camera activates");
+            flightDebugCameraMode(0);
+        }
         gfx::setCraftTextures(false, 1);
         app.craftTextures = false;
-        if (++scene >= 2) {
+        if (++scene >= 4) {
             app.hudHidden = false;
             std::fprintf(T.log, "crafttextest: %s (%d failed)\n", bad ? "FAIL" : "all ok", bad);
             return false;

@@ -21,6 +21,14 @@ bool physicalShading();
 bool setCraftTextures(bool on, int quality);
 bool craftTexturesActive();
 size_t craftTextureBytes();
+// HDR Bloom + Auto-Exposure post-processing (float16 scene buffer + separable Gaussian bloom + ACES composite)
+bool setHdrBloom(bool on);
+bool hdrBloomActive();
+bool beginHdrPass();
+void endHdrPass(float exposure, float bloomStrength = 0.30f);
+unsigned currentHdrFbo();
+int currentHdrWidth();
+int currentHdrHeight();
 // realistic shadows (physically based mode): shadow maps from the sun with soft penumbrae as wide as the sun's
 // disc makes them (contact-hardening, PCSS). quality 0: 2048 px, 1: 4096 px. Returns false when not available
 bool setShadows(bool on, int quality);
@@ -123,6 +131,14 @@ void drawRings(const Universe& U, int body, const Vec3d& center, double unitsPer
 // Near-surface patch of a body up to the horizon. camRel = camera position relative to the body centre [m]
 void drawBodyCap(const Universe& U, int body, const Vec3d& camRel, const Mat3d& rot, const Vec3d& sunDir,
                  Vector3 fogColor, float fogK, float lightScale);
+// Independent animated 3D cloud deck for bodies with dense atmospheres (Earth, Venus, Titan)
+void drawCloudLayer(const Universe& U, int body, const Vec3d& center, double radiusUnits, const Mat3d& rot,
+                    const Vec3d& sunDir, double camAltMeters, float lightScale);
+// Procedural deterministic ground rocks / boulders around the camera on solid bodies
+void drawGroundScatter(const Universe& U, int body, const Vec3d& camRel, const Mat3d& rot, const Vec3d& sunDir,
+                       float light, float ambient, double camAboveGround, const Vec3d* avoidPos, const double* avoidRad, int avoidN);
+// Soft volumetric billboard particle (pad exhaust steam / water deluge / regolith landing dust)
+void drawSmokePuff(Vector3 pos, float size, Color c, bool additive = false);
 void drawGlow(Vector3 pos, float size, Color c);
 
 struct VesselVisual {

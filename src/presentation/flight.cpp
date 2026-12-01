@@ -58,6 +58,165 @@ int selBody = -1;
 bool hyperOpen = false, vesselsOpen = false, pauseOpen = false, showLabels = true, bodyListOpen = true, logOpen = false;
 bool basesOpen = false, buildOpen = false; // the surface bases list, the build-a-base dialog
 int nightVision = 0;      // V cycles: 0 off, 1 image intensifier (green), 2 bright (natural colours, the dark lifted)
+int camMode = 0;          // F4 cycles: 0 orbit, 1 ground tracking, 2 onboard
+Vec3d g_trackDirBF{};     // ground tracking anchor in body-fixed unit coordinates
+int g_trackBody = -1;
+bool g_trackValid = false;
+float g_trackZoom = 1.0f;
+float g_eyeAdapt = 0.0f;  // auto-exposure eye adaptation 0 (dark space) .. 1 (bright dayside)
+float g_shakeKick = 0.0f; // impulsive camera shake from staging, ignition, touchdown, blasts
+struct DustPuff {
+    Vec3d pos, vel; // body-centred [m], [m/s]
+    float age = 0, life = 1, s0 = 1, s1 = 4;
+    Color col{235, 235, 235, 200};
+    bool add = false;
+    int body = -1;
+};
+std::vector<DustPuff> g_dust;
+
+void anchorGroundTracker(World& W, const Vessel& av) {
+    const Universe& U = W.U;
+    const Body& rb = U.bodies[av.ref];
+    if (rb.isStar || rb.gasGiant) { g_trackValid = false; return; }
+    int earth = U.find("Earth");
+    Mat3d RT = U.bodyRot(av.ref, W.t).T();
+    Vec3d avDirBF = norm(RT * av.r);
+    if (av.ref == earth) {
+        const LaunchSite& site = LAUNCH_SITES[std::clamp(W.settings.launchSite, 0, LAUNCH_SITE_COUNT - 1)];
+        double lat = site.latDeg * DEG, lon = site.lonDeg * DEG;
+        Vec3d padBF{std::cos(lat) * std::cos(lon), std::cos(lat) * std::sin(lon), std::sin(lat)};
+        double dPad = len(avDirBF - padBF) * rb.radius;
+        if (dPad < 60000.0) {
+            // Real launch-pad optical tracker: ~175 m southeast of the pad looking up at the rocket
+            Vec3d eF = norm(cross(Vec3d{0, 0, 1}, padBF)), nF = cross(padBF, eF);
+            Vec3d pt = padBF * rb.radius + eF * 145.0 - nF * 115.0;
+            g_trackDirBF = norm(pt);
+            g_trackBody = av.ref;
+            g_trackValid = true;
+            return;
+        }
+    }
+    // Generic planetary ground tracker: ~135 m laterally from vessel nadir
+    Vec3d eF = anyPerp(avDirBF);
+    g_trackDirBF = norm(avDirBF * rb.radius + eF * 135.0);
+    g_trackBody = av.ref;
+    g_trackValid = true;
+}
+
+void cycleCameraMode(World& W, const Vessel& av) {
+    camMode = (camMode + 1) % 3;
+    if (camMode == 1) {
+        anchorGroundTracker(W, av);
+        g_trackZoom = 1.0f;
+    }
+    W.toast(camMode == 0 ? "Camera: Orbit" : camMode == 1 ? "Camera: Ground tracking" : "Camera: Onboard",
+            Color{150, 210, 255, 255});
+}
+
+void updateDustParticles(World& W, const Vessel& av, float dt, bool paused) {
+    if (paused) return;
+    if (W.warpFactor() > 4 || W.hyper.active || av.destroyed) { g_dust.clear(); return; }
+    dt = std::clamp(dt, 0.0f, 0.08f);
+    const Universe& U = W.U;
+    const Body& rb = U.bodies[av.ref];
+    // Integrate existing puffs
+    for (size_t i = 0; i < g_dust.size();) {
+        DustPuff& p = g_dust[i];
+        p.age += dt;
+        if (p.age >= p.life || p.body != av.ref) {
+            g_dust[i] = g_dust.back();
+            g_dust.pop_back();
+            continue;
+        }
+        p.pos += p.vel * dt;
+        // Aerodynamic / ground drag slows billowing plumes smoothly
+        double drag = std::exp(-dt * 1.15);
+        p.vel = p.vel * drag;
+        i++;
+    }
+    if (rb.isStar || rb.gasGiant || av.tThrust < 500.0) return;
+    Mat3d R = U.bodyRot(av.ref, W.t);
+    Vec3d uW = norm(av.r);
+    double gH = terrain::map(av.ref) ? terrain::height(av.ref, R.T() * uW) : 0.0;
+    double altG = len(av.r) - (rb.radius + gH);
+    // Check if near Earth launch pad
+    int earth = U.find("Earth");
+    bool nearPad = false;
+    Vec3d padC{}, padE{}, padN{}, padU{};
+    if (av.ref == earth) {
+        const LaunchSite& site = LAUNCH_SITES[std::clamp(W.settings.launchSite, 0, LAUNCH_SITE_COUNT - 1)];
+        double lat = site.latDeg * DEG, lon = site.lonDeg * DEG;
+        Vec3d upF{std::cos(lat) * std::cos(lon), std::cos(lat) * std::sin(lon), std::sin(lat)};
+        Vec3d eF = norm(cross(Vec3d{0, 0, 1}, upF)), nF = cross(upF, eF);
+        padU = R * upF; padE = R * eF; padN = R * nF;
+        padC = padU * rb.radius;
+        Vec3d relP = av.r - padC;
+        double hP = dot(relP, padU), horiz = len(relP - padU * hP);
+        if (horiz < 65.0 && hP < 145.0) nearPad = true;
+    }
+    static double emitAcc = 0;
+    static uint32_t rngS = 0x51A7E29u;
+    auto rnd01 = [&]() -> double {
+        rngS = rngS * 1664525u + 1013904223u;
+        return (rngS >> 8) / 16777216.0;
+    };
+    double thrustK = std::clamp(std::sqrt(av.tThrust / 3.0e6), 0.25, 2.2);
+    if (nearPad) {
+        double hP = std::max(0.0, dot(av.r - padC, padU));
+        double kAlt = std::clamp(1.0 - hP / 145.0, 0.0, 1.0);
+        emitAcc += dt * (42.0 * kAlt * thrustK);
+        while (emitAcc >= 1.0 && g_dust.size() < 160) {
+            emitAcc -= 1.0;
+            double side = rnd01() < 0.5 ? -1.0 : 1.0;
+            bool flameGlow = rnd01() < 0.28 * kAlt;
+            DustPuff p;
+            p.body = av.ref;
+            double spreadN = (rnd01() - 0.5) * (6.0 + 4.0 * av.maxR);
+            p.pos = padC + padU * (1.8 + rnd01() * 3.5) + padE * (side * (4.0 + rnd01() * 8.0)) + padN * spreadN;
+            double spdE = (20.0 + rnd01() * 26.0) * (0.6 + 0.5 * thrustK);
+            p.vel = padE * (side * spdE) + padN * ((rnd01() - 0.5) * 9.0) + padU * (4.0 + rnd01() * 11.0);
+            p.life = (float)(2.4 + rnd01() * 2.8);
+            p.s0 = (float)(3.8 + rnd01() * 3.2);
+            p.s1 = (float)(20.0 + rnd01() * 18.0) * (float)std::clamp(thrustK, 0.7, 1.6);
+            if (flameGlow) {
+                p.col = Color{255, (unsigned char)(175 + rnd01() * 55), (unsigned char)(90 + rnd01() * 60), 175};
+                p.add = true;
+                p.life *= 0.45f;
+                p.s1 *= 0.65f;
+            } else {
+                unsigned char g = (unsigned char)(228 + rnd01() * 24);
+                p.col = Color{g, g, (unsigned char)std::min(255, (int)g + 4), (unsigned char)(165 + rnd01() * 45)};
+                p.add = false;
+            }
+            g_dust.push_back(p);
+        }
+    } else if (altG < 85.0 && altG > -20.0) {
+        // Planetary landing / liftoff regolith & Martian dust kicked radially outward from the ground
+        double kAlt = std::clamp(1.0 - std::max(0.0, altG) / 85.0, 0.0, 1.0);
+        emitAcc += dt * (34.0 * kAlt * thrustK);
+        Vec3d gPt = uW * (rb.radius + gH + 0.6);
+        Vec3d e1 = anyPerp(uW), e2 = cross(uW, e1);
+        auto ch = [](float v) { return (unsigned char)std::clamp(v * 255.f, 40.f, 235.f); };
+        float dr = rb.colA.x * 0.72f + 0.24f, dg = rb.colA.y * 0.72f + 0.22f, db = rb.colA.z * 0.72f + 0.20f;
+        while (emitAcc >= 1.0 && g_dust.size() < 160) {
+            emitAcc -= 1.0;
+            double ang = rnd01() * TAU;
+            Vec3d radD = e1 * std::cos(ang) + e2 * std::sin(ang);
+            DustPuff p;
+            p.body = av.ref;
+            p.pos = gPt + radD * (1.2 + rnd01() * 3.5);
+            double spd = (12.0 + rnd01() * 22.0) * (0.5 + 0.6 * kAlt) * std::clamp(thrustK, 0.5, 1.6);
+            p.vel = radD * spd + uW * (1.5 + rnd01() * 4.5);
+            p.life = (float)(1.6 + rnd01() * 2.0);
+            p.s0 = (float)(2.2 + rnd01() * 2.0);
+            p.s1 = (float)(12.0 + rnd01() * 12.0);
+            float tint = 0.85f + 0.25f * (float)rnd01();
+            p.col = Color{ch(dr * tint), ch(dg * tint), ch(db * tint), (unsigned char)(135 + rnd01() * 50)};
+            p.add = false;
+            g_dust.push_back(p);
+        }
+    }
+}
 bool achOpen = false;     // the achievements of this map
 bool navOpen = true;      // the navigation panel (rendezvous / docking guidance to the target vessel)
 float g_navBottom = 0;    // its lower edge this frame (the engine panel goes below it)
@@ -522,6 +681,43 @@ void renderFlight(App& app, Vessel& av) {
     Vec3d lf, lr, lu;
     fcam.basis(lf, lr, lu);
     Vec3d camRel = av.r + toW(fcam.eye());
+    gfx::Cam cam;
+    cam.fwd = norm(toW(lf));
+    cam.up = norm(toW(lu));
+    cam.fovy = (float)fcam.fovy;
+
+    if (camMode == 1 && !W.hyper.active) {
+        // Ground tracking camera: anchored on terrain / near launch pad, auto telephoto zoom onto craft
+        if (!g_trackValid || g_trackBody != ref) anchorGroundTracker(W, av);
+        if (g_trackValid && g_trackBody == ref) {
+            Mat3d Rb = U.bodyRot(ref, W.t);
+            double gh = terrain::map(ref) ? terrain::height(ref, g_trackDirBF) : 0.0;
+            Vec3d anchorW = Rb * (g_trackDirBF * (rb.radius + gh + 6.5));
+            Vec3d toCraft = av.r - anchorW;
+            double d = len(toCraft);
+            if (d > 1.0 && d < 250000.0) {
+                camRel = anchorW;
+                cam.fwd = toCraft / d;
+                Vec3d uLoc = norm(anchorW);
+                Vec3d rLoc = cross(cam.fwd, uLoc);
+                cam.up = len(rLoc) > 1e-5 ? norm(cross(rLoc, cam.fwd)) : anyPerp(cam.fwd);
+                double angSpan = std::atan2(std::max(av.length * 1.45, 11.0), d) / DEG * 2.1;
+                cam.fovy = (float)std::clamp(angSpan * g_trackZoom, 5.5, 52.0);
+            }
+        }
+    } else if (camMode == 2 && !W.hyper.active) {
+        // Onboard hull engineering camera: mounted high on the fuselage looking down toward interstage / engines / planet
+        double sideR = std::max(av.maxR + 0.55, 1.4);
+        double topZ = std::max(av.length * 0.36, 2.0);
+        Vec3d mountLocal{sideR, 0.15 * sideR, topZ};
+        Vec3d lookLocal = norm(Vec3d{-0.18, -0.04, -1.0});
+        Vec3d upLocal = norm(Vec3d{1.0, 0.0, -0.18});
+        camRel = av.r + av.q.rotate(mountLocal);
+        cam.fwd = norm(av.q.rotate(lookLocal));
+        cam.up = norm(av.q.rotate(upLocal));
+        cam.fovy = 70.0f;
+    }
+
     // the ground below the camera (real or generated relief): the camera never goes under it, and the
     // near clipping plane is set from the height above it (not above the reference radius: on a 400 m
     // plateau a near plane from the datum altitude cut the ground right below the camera away)
@@ -529,12 +725,30 @@ void renderFlight(App& app, Vessel& av) {
     if (!rb.isStar && !rb.gasGiant && len(camRel) < rb.radius * 1.5 && terrain::ensure(ref))
         groundUnder = terrain::height(ref, U.bodyRot(ref, W.t).T() * norm(camRel));
     if (!rb.isStar && len(camRel) < rb.radius + groundUnder + 1.5) camRel = norm(camRel) * (rb.radius + groundUnder + 1.5);
-    gfx::Cam cam;
-    cam.fwd = norm(toW(lf));
-    cam.up = norm(toW(lu));
-    cam.fovy = (float)fcam.fovy;
     double camAlt = len(camRel) - rb.radius;
     double camAboveGround = std::max(0.0, camAlt - groundUnder);
+
+    // Physical camera shake (thrust acoustic rumble, Max-Q buffeting, staging/touchdown impulse; off when paused/warped/autotest)
+    if (!pauseOpen && !app.closeAsk && app.persist && W.warpFactor() <= 2 && !W.hyper.active && !av.destroyed) {
+        float dtS = std::clamp(GetFrameTime(), 0.0f, 0.05f);
+        g_shakeKick *= std::exp(-dtS * 6.5f);
+        double patm = U.pressure(ref, std::max(0.0, len(av.r) - rb.radius)) / P_ATM;
+        double padBoost = 1.0 + 1.4 * std::clamp(1.0 - camAboveGround / 180.0, 0.0, 1.0);
+        double distCam = std::max(8.0, len(av.r - camRel));
+        double distAtt = std::clamp(35.0 / (distCam + 18.0), 0.12, 1.0);
+        double thrustVib = std::clamp(std::sqrt(av.tThrust / 5.0e6), 0.0, 1.2) * (0.20 + 0.80 * std::clamp(patm, 0.0, 1.0)) * padBoost * distAtt;
+        double qVib = std::clamp(av.tDynP / 45000.0, 0.0, 1.0) * 0.65 * distAtt;
+        double modeMul = camMode == 2 ? 1.55 : (camMode == 1 ? 0.55 : 0.85);
+        double amp = (thrustVib * 0.0048 + qVib * 0.0038 + g_shakeKick * 0.011) * modeMul;
+        if (amp > 1e-5) {
+            double t = GetTime();
+            double jx = (std::sin(t * 47.3) * 0.50 + std::sin(t * 73.1 + 1.4) * 0.32 + std::sin(t * 119.7 + 2.7) * 0.18) * amp;
+            double jy = (std::cos(t * 53.9 + 0.6) * 0.50 + std::sin(t * 89.3 + 2.1) * 0.32 + std::cos(t * 131.3) * 0.18) * amp;
+            Vec3d camR = norm(cross(cam.fwd, cam.up));
+            cam.fwd = norm(cam.fwd + camR * jx + cam.up * jy);
+            cam.up = norm(cross(camR, cam.fwd));
+        }
+    }
 
     // sky
     Vec3d sunCam = W.sunDirFrom(ref, camRel);
@@ -558,7 +772,24 @@ void renderFlight(App& app, Vessel& av) {
     // physically based mode: the sky from the scattering of sunlight in the air (also the limb seen from orbit)
     bool pbrSky = gfx::physicalShading() && rb.atmTop > 0 && !rb.isStar && camAlt < rb.radius * 3;
     if (pbrSky) gfx::drawPhysicalSky(U, ref, camRel, cam.fwd, cam.up, cam.fovy, sunCam);
-    float starA = 1.0f - std::clamp(skyAmt * day * 3.0f, 0.f, 1.f);
+    // Eye adaptation / auto-exposure: bright sunlit planet dayside, daytime sky, or staring at the Sun narrows
+    // pupil exposure and dims stars; nightside / deep space opens exposure so stars & Milky Way shine clearly.
+    {
+        float sunView = (float)std::pow(std::max(0.0, dot(cam.fwd, sunCam)), 6.0) * (rb.isStar ? 0.5f : 0.75f);
+        float planetDay = 0.0f;
+        if (!rb.isStar && camAlt < rb.radius * 3.5) {
+            double eSub = dot(norm(camRel), sunCam);
+            float subDay = smooth(-0.12f, 0.30f, (float)eSub);
+            float lookingDown = smooth(-0.25f, 0.55f, (float)dot(cam.fwd, -norm(camRel)));
+            float proximity = 1.0f - smooth((float)(rb.radius * 0.4), (float)(rb.radius * 3.2), (float)camAlt);
+            planetDay = subDay * (0.28f + 0.72f * lookingDown) * proximity;
+        }
+        float targetBright = std::clamp(skyAmt * day * 0.95f + planetDay * 0.72f + sunView * 0.60f, 0.0f, 1.0f);
+        float dtE = std::clamp(GetFrameTime(), 0.0f, 0.1f);
+        float kE = app.persist ? (1.0f - std::exp(-dtE * 2.2f)) : 1.0f;
+        g_eyeAdapt += (targetBright - g_eyeAdapt) * kE;
+    }
+    float starA = (1.0f - std::clamp(skyAmt * day * 3.0f, 0.f, 1.f)) * (1.0f - 0.72f * g_eyeAdapt);
     gfx::begin3D(cam, 0.1, 1000);
     gfx::drawStarfield(starA);
     gfx::end3D();
@@ -740,6 +971,31 @@ void renderFlight(App& app, Vessel& av) {
         bool shadow = false;
         Vec3d lightDir{1, 0, 0};
         W.solarFluxAt(ref, av.r, &shadow, &lightDir);
+        // Deterministic planetary ground rocks / boulders near the camera on solid bodies (avoid pad/runway/bases)
+        if (!shadowPass && !rb.isStar && !rb.gasGiant && camAboveGround < 280.0) {
+            Vec3d avoidP[16];
+            double avoidR[16];
+            int avoidN = 0;
+            if (padDrawn && avoidN < 16) {
+                avoidP[avoidN] = padC;
+                avoidR[avoidN++] = std::max(padS * 1.85, 220.0);
+                // Also keep VAB, crawlerway & runway clear of random rocks
+                if (avoidN < 16) { avoidP[avoidN] = padC - padE * 340.0; avoidR[avoidN++] = 220.0; }
+                if (avoidN < 16) { avoidP[avoidN] = padC + padN * RUNWAY_Y + padE * 600.0; avoidR[avoidN++] = 900.0; }
+            }
+            for (const SurfaceBase& sb : W.bases) {
+                if (sb.body != ref || avoidN >= 16) continue;
+                Vec3d eB, nB, uB;
+                baseFrame(sb, eB, nB, uB);
+                double g0 = terrain::height(ref, uB);
+                avoidP[avoidN] = U.bodyRot(ref, W.t) * (uB * (rb.radius + g0)) - camRel;
+                avoidR[avoidN++] = 140.0;
+            }
+            float rAmb = (shadow ? 0.05f : 0.14f) + 0.25f * skyAmt * day;
+            if (nightVision == 2) rAmb = std::max(rAmb, 0.7f);
+            gfx::drawGroundScatter(U, ref, camRel, U.bodyRot(ref, W.t), lightDir, shadow ? 0.04f : 1.0f, rAmb,
+                                   camAboveGround, avoidP, avoidR, avoidN);
+        }
         // vessel shadows on the ground: the strongest cue for the height above it
         if (!shadowPass && !rb.isStar && !rb.gasGiant && !shadow) {
             for (auto& v : W.vessels) {
@@ -852,9 +1108,10 @@ void renderFlight(App& app, Vessel& av) {
             if (gfx::beginShadowPass(shMapC, toSun, shMapR, back, ahead)) {
                 drawScene(true);
                 bool useNv = nightVision != 0 && nvTarget.id != 0;
-                int pw = useNv ? nvTarget.texture.width : GetRenderWidth();
-                int ph = useNv ? nvTarget.texture.height : GetRenderHeight();
-                gfx::endShadowPass(useNv ? nvTarget.id : 0, std::max(1, pw), std::max(1, ph), sunAng);
+                unsigned prevFbo = useNv ? nvTarget.id : gfx::currentHdrFbo();
+                int pw = useNv ? nvTarget.texture.width : (prevFbo ? gfx::currentHdrWidth() : GetRenderWidth());
+                int ph = useNv ? nvTarget.texture.height : (prevFbo ? gfx::currentHdrHeight() : GetRenderHeight());
+                gfx::endShadowPass(prevFbo, std::max(1, pw), std::max(1, ph), sunAng);
             } else shMapR = 0;
         }
     }
@@ -877,6 +1134,7 @@ void renderFlight(App& app, Vessel& av) {
             gfx::drawBodyCap(U, it.i, camRel, rot, sunDir, fogC, fogK, 1.0f);
             gfx::shadowReceive(false);
             gputime::mark("cap");
+            gfx::drawCloudLayer(U, it.i, it.rel, b.radius, rot, sunDir, camAlt, 1.0f);
             if (b.atmTop > 0 && camAlt > b.atmTop * 0.6)
                 gfx::drawBodySphere(U, it.i, it.rel, b.radius, rot, sunDir, 1.0f, true, 8, false);
             if (b.ringOuter > 0) gfx::drawRings(U, it.i, it.rel, 1.0, rot, sunDir);
@@ -911,6 +1169,7 @@ void renderFlight(App& app, Vessel& av) {
         double s = 1000.0 / it.d;
         gfx::begin3D(cam, 0.5, 1e5);
         gfx::drawBodySphere(U, it.i, it.rel * s, b.radius * s, rot, sunDir, 1.0f, true, 9);
+        gfx::drawCloudLayer(U, it.i, it.rel * s, b.radius * s, rot, sunDir, std::max(0.0, it.d - b.radius), 1.0f);
         if (b.ringOuter > 0) gfx::drawRings(U, it.i, it.rel * s, s, rot, sunDir);
         if (b.isStar) {
             float g = (float)(b.radius * s * 7);
@@ -938,10 +1197,36 @@ void renderFlight(App& app, Vessel& av) {
     gfx::shadowReceive(shMapR > 0);
     drawScene(false);
     gfx::shadowReceive(false);
+    // Volumetric launch-pad steam deluge & planetary landing regolith dust puffs (sorted back-to-front)
+    if (!g_dust.empty()) {
+        std::vector<std::pair<double, size_t>> order;
+        order.reserve(g_dust.size());
+        for (size_t i = 0; i < g_dust.size(); i++) {
+            if (g_dust[i].body != ref) continue;
+            Vec3d rel = g_dust[i].pos - camRel;
+            double d = len(rel);
+            if (d > 1.0 && d < 35000.0) order.push_back({d, i});
+        }
+        std::sort(order.begin(), order.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
+        float lit = 0.25f + 0.75f * day;
+        for (const auto& o : order) {
+            const DustPuff& p = g_dust[o.second];
+            float t = std::clamp(p.age / std::max(p.life, 0.05f), 0.0f, 1.0f);
+            float sz = p.s0 + (p.s1 - p.s0) * std::sqrt(t);
+            float fade = smooth(0.0f, 0.14f, t) * (1.0f - t) * (1.0f - 0.35f * t);
+            float mul = p.add ? 1.0f : lit;
+            Color cc{(unsigned char)std::clamp(p.col.r * mul, 0.f, 255.f),
+                     (unsigned char)std::clamp(p.col.g * mul, 0.f, 255.f),
+                     (unsigned char)std::clamp(p.col.b * mul, 0.f, 255.f),
+                     (unsigned char)std::clamp(p.col.a * fade, 0.f, 255.f)};
+            gfx::drawSmokePuff(toF(p.pos - camRel), sz, cc, p.add);
+        }
+    }
     gfx::end3D();
     gputime::mark("vessels");
-    // the map's picture: the view as it is now, before labels and the HUD (not the night-vision image)
-    if (!nightVision) grabWorldView();
+    // the map's picture: the view as it is now, before labels and the HUD (not the night-vision image;
+    // when HDR bloom is active, grabWorldView() runs right after endHdrPass composites to the screen)
+    if (!nightVision && gfx::currentHdrFbo() == 0) grabWorldView();
     gfx::resetEnvironment();
     gfx::setSpotLights(0, nullptr, nullptr, {}, 1); // the flood lights belong to this pass only
 
@@ -3353,11 +3638,22 @@ void flightDebugSetMap(bool on, double dist) {
     mapFocus = -1;
     if (dist > 0) setMapDist(dist);
 }
+void flightDebugCameraMode(int mode) {
+    camMode = std::clamp(mode, 0, 2);
+    g_trackValid = false;
+    g_trackZoom = 1.0f;
+}
+int flightDebugGetCameraMode() { return camMode; }
 
 void flightOnEnter(App& app) {
     Vessel* av = app.world.activeVessel();
     mapMode = false;
     mapFocus = -1;
+    camMode = 0;
+    g_trackValid = false;
+    g_trackZoom = 1.0f;
+    g_shakeKick = 0.0f;
+    g_dust.clear();
     initCams();
     fcam.animT = -1;
     fcam.target = {};
@@ -3374,13 +3670,13 @@ static void flightSound(App& app, Vessel& av, bool paused) {
     World& W = app.world;
     for (SimEvent e : W.events) {
         switch (e) {
-        case SimEvent::Stage: sfx::play(sfx::Ev::Stage); break;
-        case SimEvent::Ignite: sfx::play(sfx::Ev::Ignite); break;
-        case SimEvent::Explosion: sfx::play(sfx::Ev::Explosion); break;
-        case SimEvent::Touchdown: sfx::play(sfx::Ev::Touchdown); break;
+        case SimEvent::Stage: sfx::play(sfx::Ev::Stage); g_shakeKick = std::max(g_shakeKick, 0.75f); break;
+        case SimEvent::Ignite: sfx::play(sfx::Ev::Ignite); g_shakeKick = std::max(g_shakeKick, 0.85f); break;
+        case SimEvent::Explosion: sfx::play(sfx::Ev::Explosion); g_shakeKick = std::max(g_shakeKick, 1.4f); break;
+        case SimEvent::Touchdown: sfx::play(sfx::Ev::Touchdown); g_shakeKick = std::max(g_shakeKick, 0.90f); break;
         case SimEvent::HyperIn: sfx::play(sfx::Ev::HyperIn); break;
         case SimEvent::HyperOut: sfx::play(sfx::Ev::HyperOut); break;
-        case SimEvent::PanelsTorn: sfx::play(sfx::Ev::Tear); break;
+        case SimEvent::PanelsTorn: sfx::play(sfx::Ev::Tear); g_shakeKick = std::max(g_shakeKick, 0.6f); break;
         case SimEvent::Karman: sfx::play(sfx::Ev::Milestone); break;
         case SimEvent::WarpArrived: sfx::play(sfx::Ev::Toggle); break;
         case SimEvent::OrbitReached: sfx::play(sfx::Ev::Milestone); break;
@@ -3422,15 +3718,20 @@ static void flightSound(App& app, Vessel& av, bool paused) {
         for (size_t i = 0; i < av.comps.size() && i < av.engLevel.size(); i++) {
             if (av.engLevel[i] <= 0 || av.comps[i].func != Func::Engine) continue;
             const PartDef* d = av.comps[i].def >= 0 ? &CATALOG.defs[av.comps[i].def] : nullptr;
-            if (d && d->kind == PK::SRB) crackle = 1;
-            else if (av.comps[i].prop == Prop::Kerolox || (d && d->prop == Prop::Kerolox)) crackle = std::max(crackle, 0.5f);
+            Prop pr = d ? d->prop : av.comps[i].prop;
+            if (d && d->kind == PK::SRB) crackle = 1.0f;
+            else if (pr == Prop::Kerolox) crackle = std::max(crackle, 0.78f);
+            else if (pr == Prop::Methalox) crackle = std::max(crackle, 0.65f);
+            else if (pr == Prop::Hydrolox || pr == Prop::Hypergolic) crackle = std::max(crackle, 0.42f);
         }
+        // Pad / ground reflection boosts crackle near liftoff; smoothly vanishes with decreasing pressure
+        double padRefl = 1.0 + 0.35 * std::clamp(1.0 - std::max(0.0, alt) / 250.0, 0.0, 1.0);
         // loudness grows with thrust (log-like), farther cameras hear less
-        float dist = mapMode ? 4000.f : (float)fcam.dist;
+        float dist = mapMode ? 4000.f : (camMode == 2 ? 12.f : (float)fcam.dist);
         float atten = std::clamp(80.0f / (dist + 40.0f), 0.12f, 1.0f) * (mapMode ? 0.5f : 1.0f);
         a.engine = (float)std::min(1.0, std::sqrt(av.tThrust / 6.0e6) + (av.tThrust > 0 ? 0.12 : 0.0)) * atten;
-        a.vacuum = (float)(1.0 - std::clamp(patm, 0.0, 1.0));
-        a.crackle = crackle;
+        a.vacuum = (float)(1.0 - std::clamp(std::pow(std::max(0.0, patm), 0.65), 0.0, 1.0));
+        a.crackle = (float)std::clamp(crackle * padRefl, 0.0, 1.0);
         a.wind = (float)std::min(1.0, std::sqrt(av.tDynP / 40000.0)) * 0.8f * atten;
         a.speed = (float)std::min(1.0, len(W.surfaceVel(av)) / 3000.0);
         float r = 0;
@@ -3557,6 +3858,9 @@ void flightFrame(App& app) {
             if (keys::pressed(A::NightVision)) {
                 cycleNightVision(W);
             }
+            if (keys::pressed(A::CameraMode) && !mapMode) {
+                cycleCameraMode(W, *av);
+            }
         }
         using keys::A;
         if (g_dbgInputOn) W.input = g_dbgInput;
@@ -3608,7 +3912,16 @@ void flightFrame(App& app) {
                 mcam.animateTo(mcam.yaw, mcam.pitch, r, {});
             };
             nav::handleMouse(mcam, full, allow, nullptr, fitMap);
-        } else {
+        } else if (camMode == 1) {
+            // Ground tracking camera: mouse wheel adjusts telephoto zoom factor
+            if (allow) {
+                float wh = GetMouseWheelMove();
+                if (wh != 0.f) {
+                    float dir = app.reverseZoom ? -wh : wh;
+                    g_trackZoom = std::clamp(g_trackZoom * std::pow(0.86f, dir), 0.35f, 2.6f);
+                }
+            }
+        } else if (camMode == 0) {
             double vr = std::max(av->length, av->maxR * 2) * 0.6 + 1;
             auto pickVessel = [&](const Vec3d& o, const Vec3d& d, Vec3d& hit) {
                 double t = -dot(o, d);
@@ -3650,6 +3963,7 @@ void flightFrame(App& app) {
     wasHyper = W.hyper.active;
     av = W.activeVessel();
     if (!av) { app.screen = Screen::Factory; return; }
+    updateDustParticles(W, *av, dt, pauseOpen || app.closeAsk);
 
     // ---------------- draw
     // night vision in the flight view and on the map alike (the map's night sides lifted in the bright mode)
@@ -3659,7 +3973,13 @@ void flightFrame(App& app) {
         else renderFlight(app, *av);
         nvEnd();
     } else if (mapMode) renderMap(app, av);
-    else renderFlight(app, *av);
+    else if (gfx::hdrBloomActive() && gfx::beginHdrPass()) {
+        renderFlight(app, *av);
+        float exposure = 1.12f - 0.24f * g_eyeAdapt;
+        gfx::endHdrPass(exposure, 0.30f);
+        ui::beginFrameScale();
+        grabWorldView();
+    } else renderFlight(app, *av);
     {
         Vector2 vp{ui::SW() / 2, ui::SH() / 2};
         if (W.hyper.active && !mapMode) {
@@ -3711,7 +4031,7 @@ void flightFrame(App& app) {
         if (mapMode && selBody >= 0) bodyInfoPanel(app, av);
         // bottom-left toolbar
         float SH = ui::SH();
-        Rectangle tb{12, SH - 64, 11 * 46 + 16, 52};
+        Rectangle tb{12, SH - 64, 12 * 46 + 16, 52};
         panel(tb);
         float bx = tb.x + 8;
         using keys::A;
@@ -3739,6 +4059,11 @@ void flightFrame(App& app) {
         if (iconButton({bx, tb.y + 8, 38, 36}, Icon::Info, logOpen, keys::tip("Mission log", A::MissionLog).c_str())) logOpen = !logOpen;
         bx += 46;
         if (iconButton({bx, tb.y + 8, 38, 36}, Icon::Trophy, achOpen, "Achievements")) achOpen = true;
+        bx += 46;
+        if (iconButton({bx, tb.y + 8, 38, 36}, Icon::Camera, camMode != 0,
+                       keys::tip(camMode == 0 ? "Camera: Orbit" : camMode == 1 ? "Camera: Ground tracking" : "Camera: Onboard", A::CameraMode).c_str(), !mapMode)) {
+            cycleCameraMode(W, *av);
+        }
         bx += 46;
         if (iconButton({bx, tb.y + 8, 38, 36}, Icon::Eye, nightVision != 0, keys::tip(nightVision == 0 ? "Night vision: off" : nightVision == 1 ? "Night vision: image intensifier" : "Night vision: bright", A::NightVision).c_str())) {
             cycleNightVision(W);
@@ -3771,7 +4096,7 @@ void flightFrame(App& app) {
                        one(A::SAS, "SAS") + one(A::RCS, "RCS") + k(A::TransFwd) + "/" + k(A::TransBack) + " " + k(A::TransUp) + "/" + k(A::TransDown) +
                        " " + k(A::TransLeft) + "/" + k(A::TransRight) + " " + tr("translate") + "  " + one(A::Solar, "solar") +
                        (av->hasFlaps ? one(A::Flaps, "flaps") : std::string()) + (av->bayComp >= 0 ? one(A::BayDoors, "bay doors") : std::string()) +
-                       one(A::MissionLog, "log") + one(A::NightVision, "night vision") + one(A::MapView, "map") +
+                       one(A::MissionLog, "log") + one(A::CameraMode, "camera") + one(A::NightVision, "night vision") + one(A::MapView, "map") +
                        k(A::WarpSlower) + " " + k(A::WarpFaster) + " " + tr("warp") + "  " + one(A::ToggleHUD, "HUD") + one(A::Screenshot, "screenshot");
             if (SWf - hx - 16 > 160) wrap(help, hx, SH - 74, SWf - hx - 16, 13, Color{150, 160, 180, 170});
         }

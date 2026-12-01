@@ -11,7 +11,7 @@ enum class A {
     ThrottleUp, ThrottleDown, ThrottleFull, ThrottleCut,
     PitchDown, PitchUp, YawLeft, YawRight, RollLeft, RollRight,
     TransFwd, TransBack, TransUp, TransDown, TransLeft, TransRight,
-    Stage, SAS, RCS, Legs, Chute, Sail, Solar, Hyperspace, MissionLog, NightVision, Flaps, BayDoors, PayloadRelease, PayloadCapture,
+    Stage, SAS, RCS, Legs, Chute, Sail, Solar, Hyperspace, MissionLog, NightVision, CameraMode, Flaps, BayDoors, PayloadRelease, PayloadCapture,
     MapView, WarpFaster, WarpSlower, WarpStop, FocusVessel, QuickSave, QuickLoad, ToggleHUD,
     // editors (factory and CAD)
     Undo, Redo, Delete, Duplicate, SelectAll, SaveDesign, ToolSelect, ToolMove, ToolRotate,
