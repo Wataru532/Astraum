@@ -908,7 +908,7 @@ void main() {
     vec2 m = isFlatCap ? vP.xy : (vUV * uvScale);
     vec3 base = colDiffuse.rgb;
     float ks = 0.22, sh = 36.0, metal = 0.0, envK = 0.06;
-    float craftAO = 1.0, craftRough = -1.0, lostNVar = 0.0;
+    float craftAO = 1.0, craftRough = -1.0, lostNVar = 0.0, chuteTrans = 0.0;
     if (craftTexOn == 1 && finish <= 10) {
         vec2 uvT = m / max(texM, 0.01);
         vec3 q3 = vP / max(texM, 0.01);
@@ -1055,6 +1055,37 @@ void main() {
         else if (finish == 14) { ks = 0.20; sh = 18.0; envK = 0.06; }
         else if (finish == 15) { ks = 0.10; sh = 14.0; envK = 0.03; }
         else { ks = 0.06; sh = 9.0; envK = 0.03; }
+    } else if (finish == 17) {
+        // Real aerospace ringsail ripstop nylon parachute (Apollo / Orion / Crew Dragon):
+        // vUV.x: 0..1 across each gore, vUV.y: 0..1 from apex vent to scalloped hem
+        float gx = vUV.x, gy = vUV.y;
+        float goreDist = min(gx, 1.0 - gx);
+        float goreTape = 1.0 - smoothstep(0.018, 0.055, goreDist);
+        // 6 circumferential ringsail panels with stitched horizontal tapes + subtle vent slots
+        float ringPhase = gy * 6.0;
+        float ringFrac = fract(ringPhase);
+        float ringSeam = 1.0 - smoothstep(0.035, 0.085, min(ringFrac, 1.0 - ringFrac));
+        float hemBand = smoothstep(0.91, 0.94, gy);
+        float ventBand = 1.0 - smoothstep(0.05, 0.09, gy);
+        float seamTape = clamp(max(max(goreTape, ringSeam * 0.85), max(hemBand * 0.75, ventBand * 0.75)), 0.0, 1.0);
+        // Anti-aliased ripstop nylon micro-grid weave (fades smoothly with distance)
+        float ripVis = fine(m.x * 80.0) * fine(m.y * 80.0);
+        float rip = max(seam(m.x, 0.08, 0.008), seam(m.y, 0.08, 0.008)) * ripVis;
+        // Soft radial tension creases near the suspension line attachment points at the hem
+        float crease = sin(gx * 18.84955 + vnoise(vec2(gx * 4.0, gy * 3.0)) * 1.4) * smoothstep(0.35, 1.0, gy);
+        float billow = sin(ringFrac * 3.14159265);
+        // Subtle normal perturbation: ringsail pillowing + tension folds + stitched tapes
+        vec3 fn = vec3(0.5 + (0.06 * crease * (1.0 - seamTape)), 0.5 + (0.10 * cos(ringFrac * 3.14159265)), 0.985);
+        N = perturbNormalUV(Ng, vW, vUV, fn, 0.55);
+        // Natural nylon color variation + slightly darker reinforced webbing tapes
+        float clothVar = 0.96 + 0.06 * fbm(vec2(gx * 6.0, gy * 10.0));
+        base *= clothVar * (1.0 - 0.14 * seamTape - 0.04 * rip + 0.025 * billow);
+        craftAO = 1.0 - 0.16 * seamTape;
+        craftRough = clamp(0.76 + 0.12 * seamTape + 0.04 * rip, 0.68, 0.92);
+        metal = 0.0;
+        ks = 0.07; sh = 12.0; envK = 0.03;
+        // Semi-translucent ripstop nylon transmits warm sunlight; thicker sewn tapes show softly in silhouette
+        chuteTrans = 0.46 * (1.0 - 0.58 * seamTape);
     } else if (finish != 11) {
         // paint: panel seams, rows of rivets along them (faded out with distance), a little grime
         float sy = seam(m.y, 2.4, 0.03), sx = seam(m.x, 3.1, 0.025);
@@ -1144,6 +1175,13 @@ void main() {
             c += base * (1.0 - metal) * nl * spotCol * (cone * att) + F0 * nl * spotCol * (cone * att) * 0.5;
         }
         if (gMask > 0.0) c = mix(c, glassColor(Ng, V, lightDir, lightI * vis, sunTint), gMask);
+        if (chuteTrans > 0.0) {
+            // Backlit sunlight transmission through thin ripstop nylon + soft fabric grazing sheen
+            float backNL = max(dot(-N, lightDir), 0.0);
+            vec3 warmTint = mix(vec3(1.0), vec3(1.22, 0.94, 0.76), clamp(base.r - base.b, 0.0, 1.0));
+            c += base * warmTint * backNL * chuteTrans * lightI * sunGain * sunTint;
+            c += mix(base, vec3(1.0), 0.55) * pow(1.0 - NV, 3.2) * (0.12 * lightI + 0.08 * ambient);
+        }
         if (craftTexOn == 1 && hdrPass == 0) c = acesFilm(c * 0.92);
         finalColor = vec4(c, alphaOut);
         return;
@@ -1181,6 +1219,12 @@ void main() {
         c += (base * ndl + mix(vec3(1.0), base * 1.6, metal) * sp * ndl) * spotCol * (cone * att);
     }
     if (gMask > 0.0) c = mix(c, glassColor(Ng, V, lightDir, lightI, vec3(1.0)), gMask);
+    if (chuteTrans > 0.0) {
+        float backNL = max(dot(-N, lightDir), 0.0);
+        vec3 warmTint = mix(vec3(1.0), vec3(1.22, 0.94, 0.76), clamp(base.r - base.b, 0.0, 1.0));
+        c += base * warmTint * backNL * chuteTrans * lightI;
+        c += mix(base, vec3(1.0), 0.55) * pow(1.0 - max(dot(N, V), 0.0), 3.2) * (0.10 * lightI + 0.08 * ambient);
+    }
     if (craftTexOn == 1 && hdrPass == 0) c = acesFilm(c * 1.05);
     finalColor = vec4(c, alphaOut);
 }
@@ -2140,7 +2184,7 @@ void setF(Shader& s, int loc, float f) { SetShaderValue(s, loc, &f, SHADER_UNIFO
 void setI(Shader& s, int loc, int i) { SetShaderValue(s, loc, &i, SHADER_UNIFORM_INT); }
 
 enum Finish { FIN_PAINT = 0, FIN_METAL, FIN_FOAM, FIN_CARBON, FIN_NOZZLE, FIN_SOLAR, FIN_FOIL, FIN_ABLATOR, FIN_STEEL, FIN_CONCRETE,
-              FIN_TILES, FIN_GLASS, FIN_RADIATOR, FIN_REGOLITH, FIN_FABRIC, FIN_GROW, FIN_PAVER };
+              FIN_TILES, FIN_GLASS, FIN_RADIATOR, FIN_REGOLITH, FIN_FABRIC, FIN_GROW, FIN_PAVER, FIN_CHUTE };
 int finishForProp(Prop p) {
     switch (p) {
     case Prop::Hydrolox:
@@ -3400,7 +3444,10 @@ void drawCanopies(const DrawCtx& c, const Vec3d& top, const Vec3d& up0, double D
     double Ls = 1.15 * D;                                  // suspension line length
     Vec3d conf = top + up * (riser > 0 ? riser : 0.2 * D);
     double lineR = std::max(0.012, D * 0.0007);
-    strut(c, top, conf, std::max(0.04, D * 0.0018), Color{215, 210, 200, 255});
+    {
+        FinScope f(FIN_CHUTE);
+        strut(c, top, conf, std::max(0.04, D * 0.0018), Color{212, 208, 198, 255});
+    }
     Vec3d ax0 = anyPerp(up), ay0 = cross(up, ax0);
     for (int k = 0; k < std::max(1, n); k++) {
         Vec3d axis = up;
@@ -3413,26 +3460,37 @@ void drawCanopies(const DrawCtx& c, const Vec3d& top, const Vec3d& up0, double D
         Vec3d org = hemC - axis * (0.18 * zs);
         Matrix M = toMatrix(Mat3d::fromCols(x, y, axis), org, Rr, Rr, zs);
         {
-            FinScope f(FIN_PAINT);
-            piece(c, canopyMesh[0], M, Color{236, 112, 36, 255});
-            piece(c, canopyMesh[1], M, Color{240, 238, 232, 255});
+            FinScope f(FIN_CHUTE);
+            g_uv = {(float)(TAU * Rr / 16.0), (float)(1.3 * std::max(Rr, zs))};
+            g_scale = {(float)Rr, (float)Rr, (float)zs};
+            piece(c, canopyMesh[0], M, Color{232, 92, 32, 255});
+            g_uv = {(float)(TAU * Rr / 16.0), (float)(1.3 * std::max(Rr, zs))};
+            g_scale = {(float)Rr, (float)Rr, (float)zs};
+            piece(c, canopyMesh[1], M, Color{242, 239, 232, 255});
         }
         const float ph1 = 1.32f;
-        for (int g = 0; g < 16; g++) {
-            double th = g * TAU / 16;
-            Vec3d hp = org + (x * (std::sin(ph1) * std::cos(th)) + y * (std::sin(ph1) * std::sin(th))) * Rr + axis * (0.72 * std::cos(ph1) * zs);
-            strut(c, conf, hp, lineR, Color{225, 222, 214, 255});
+        {
+            FinScope f(FIN_CHUTE);
+            for (int g = 0; g < 16; g++) {
+                double th = g * TAU / 16;
+                Vec3d hp = org + (x * (std::sin(ph1) * std::cos(th)) + y * (std::sin(ph1) * std::sin(th))) * Rr + axis * (0.72 * std::cos(ph1) * zs);
+                strut(c, conf, hp, lineR, Color{220, 216, 206, 255});
+            }
         }
         if (pilotD > 0) {
             // the pilot chute still pulling ahead of the canopy's apex on its bridle
             Vec3d apex = org + axis * (0.9 * zs);
             Vec3d pc = apex + axis * (pilotD * 2.2);
-            strut(c, apex, pc, lineR * 1.5, Color{225, 222, 214, 255});
+            FinScope f(FIN_CHUTE);
+            strut(c, apex, pc, lineR * 1.5, Color{220, 216, 206, 255});
             double pr = pilotD * 0.5;
             Matrix Mp = toMatrix(Mat3d::fromCols(x, y, axis), pc, pr, pr, pr * 0.9);
-            FinScope f(FIN_PAINT);
-            piece(c, canopyMesh[0], Mp, Color{236, 112, 36, 255});
-            piece(c, canopyMesh[1], Mp, Color{240, 238, 232, 255});
+            g_uv = {(float)(TAU * pr / 16.0), (float)(1.3 * pr)};
+            g_scale = {(float)pr, (float)pr, (float)(pr * 0.9)};
+            piece(c, canopyMesh[0], Mp, Color{232, 92, 32, 255});
+            g_uv = {(float)(TAU * pr / 16.0), (float)(1.3 * pr)};
+            g_scale = {(float)pr, (float)pr, (float)(pr * 0.9)};
+            piece(c, canopyMesh[1], Mp, Color{242, 239, 232, 255});
         }
     }
 }
@@ -5618,7 +5676,7 @@ void drawCraft(const CraftVisual& cv, const Mat3d& rot, const Vec3d& origin, con
         for (const auto& p : pts) {
             double ax = dot(p - c0, up);
             double w = std::pow(clampd((ax - backZ) / std::max(front - backZ, 0.2), 0.0, 1.0), 1.8) + 0.05;
-            windC += (p - up * ax) * w;
+            windC += (p - up * dot(p, up)) * w;
             windW += w;
         }
         Vec3d latCenter = windW > 0 ? (windC / windW) : (c0 - up * dot(c0, up));
@@ -5631,6 +5689,7 @@ void drawCraft(const CraftVisual& cv, const Mat3d& rot, const Vec3d& origin, con
             }
         }
         latW = std::clamp(latW, lat * 0.48, lat * 0.96);
+        frontP = latCenter + up * (dot(c0, up) + front);
         Vec3d rimAnchor = latCenter + up * (dot(c0, up) + rimZ);
         Vec3d backAnchor = latCenter + up * (dot(c0, up) + backZ);
         // sheath: hugging turbulent plasma veil starting near stagnation shoulder, zero hard rim

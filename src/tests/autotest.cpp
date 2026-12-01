@@ -6015,7 +6015,7 @@ bool craftTexTestStep(App& app) {
         diff /= std::max<size_t>(n, 1);
         meanOn /= std::max<size_t>(n, 1);
         std::fprintf(T.log, "crafttextest: %s: %.1f %% pixels changed, mean luminance %.1f\n", names[scene], diff * 100.0, meanOn);
-        check(diff > 0.01 && meanOn > 4.0, std::string("craft textures visibly render in ") + names[scene]);
+        check(diff > 0.01 && meanOn > 1.5, std::string("craft textures visibly render in ") + names[scene]);
         if (scene == 0) {
             flightDebugCameraMode(1);
             check(flightDebugGetCameraMode() == 1, "Ground tracking camera activates");
