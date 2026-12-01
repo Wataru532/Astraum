@@ -14,6 +14,8 @@
 extern "C" __declspec(dllimport) void __stdcall glClear(unsigned int mask);
 extern "C" __declspec(dllimport) void __stdcall glDrawBuffer(unsigned int mode);
 extern "C" __declspec(dllimport) void __stdcall glReadBuffer(unsigned int mode);
+extern "C" __declspec(dllimport) void __stdcall glGetIntegerv(unsigned int pname, int* params);
+extern "C" __declspec(dllimport) void* __stdcall wglGetProcAddress(const char* name);
 
 namespace gfx {
 namespace {
@@ -830,30 +832,33 @@ void sampleCraftPbr(vec3 Ng, vec3 pos, vec2 uv, vec3 q3, int tri, float nScale, 
         vec3 dq = max(abs(dFdx(q3)), abs(dFdy(q3)));
         uvFoot = length(dq);
     }
-    // Distance & footprint-coupled normal attenuation: smoothly flattens sub-pixel detail into physical roughness
-    float distAtten = 1.0 / (1.0 + uvFoot * 8.5 + camDist * 0.0085);
-    float effScale = nScale * mix(0.18, 1.0, distAtten);
-    // Macro/micro fade: at distance blend toward coarse mip macro average so large panels & sheen read cleanly
-    float macroFade = clamp(smoothstep(18.0, 145.0, camDist) * 0.52 + smoothstep(0.012, 0.12, uvFoot) * 0.48, 0.0, 0.65);
-    lostNormalVar = (1.0 - distAtten) * nScale * 0.28;
+    // Distance & footprint-coupled normal attenuation + texture-space mip bias anti-aliasing
+    float distAtten = 1.0 / (1.0 + uvFoot * 14.0 + camDist * 0.018);
+    float effScale = nScale * mix(0.10, 0.85, distAtten);
+    // Macro/micro fade: at mid/far range blend toward coarse mip macro average so large panels & sheen read cleanly
+    float macroFade = clamp(smoothstep(10.0, 95.0, camDist) * 0.50 + smoothstep(0.008, 0.08, uvFoot) * 0.45, 0.0, 0.68);
+    lostNormalVar = (1.0 - distAtten) * nScale * 0.36;
+    const float albBias = 0.55;
+    const float nrmBias = 0.85;
+    const float ormBias = 0.40;
     if (tri == 0) {
-        vec3 albFine = texture(texture0, uv).rgb;
+        vec3 albFine = texture(texture0, uv, albBias).rgb;
         vec3 albMacro = textureLod(texture0, uv, 4.5).rgb;
         alb = mix(albFine, albMacro, macroFade);
-        vec3 mn = texture(mapNormal, uv).rgb;
-        orm = texture(mapORM, uv).rgb;
+        vec3 mn = texture(mapNormal, uv, nrmBias).rgb;
+        orm = texture(mapORM, uv, ormBias).rgb;
         Nw = perturbNormalUV(Ng, pos, uv, mn, effScale);
     } else {
         vec3 an = pow(abs(normalize(vNo)), vec3(6.0));
         an /= an.x + an.y + an.z + 1e-5;
         vec2 ux = q3.yz, uy = q3.xz, uz = q3.xy;
-        vec3 albFine = texture(texture0, ux).rgb * an.x + texture(texture0, uy).rgb * an.y + texture(texture0, uz).rgb * an.z;
+        vec3 albFine = texture(texture0, ux, albBias).rgb * an.x + texture(texture0, uy, albBias).rgb * an.y + texture(texture0, uz, albBias).rgb * an.z;
         vec3 albMacro = textureLod(texture0, ux, 4.5).rgb * an.x + textureLod(texture0, uy, 4.5).rgb * an.y + textureLod(texture0, uz, 4.5).rgb * an.z;
         alb = mix(albFine, albMacro, macroFade);
-        orm = texture(mapORM, ux).rgb * an.x + texture(mapORM, uy).rgb * an.y + texture(mapORM, uz).rgb * an.z;
-        vec3 nx = perturbNormalUV(Ng, pos, ux, texture(mapNormal, ux).rgb, effScale);
-        vec3 ny = perturbNormalUV(Ng, pos, uy, texture(mapNormal, uy).rgb, effScale);
-        vec3 nz = perturbNormalUV(Ng, pos, uz, texture(mapNormal, uz).rgb, effScale);
+        orm = texture(mapORM, ux, ormBias).rgb * an.x + texture(mapORM, uy, ormBias).rgb * an.y + texture(mapORM, uz, ormBias).rgb * an.z;
+        vec3 nx = perturbNormalUV(Ng, pos, ux, texture(mapNormal, ux, nrmBias).rgb, effScale);
+        vec3 ny = perturbNormalUV(Ng, pos, uy, texture(mapNormal, uy, nrmBias).rgb, effScale);
+        vec3 nz = perturbNormalUV(Ng, pos, uz, texture(mapNormal, uz, nrmBias).rgb, effScale);
         Nw = normalize(nx * an.x + ny * an.y + nz * an.z);
     }
 }
@@ -899,6 +904,7 @@ void main() {
     float camDist = length(toCam);
     vec3 V = toCam / max(camDist, 1e-5);
     bool isFlatCap = abs(vNo.z) > 0.985 && shapeK == 0 && finish != 4 && finish != 5;
+    bool isConeSlope = shapeK == 0 && !isFlatCap && abs(vNo.z) > 0.05 && finish != 4 && finish != 5;
     vec2 m = isFlatCap ? vP.xy : (vUV * uvScale);
     vec3 base = colDiffuse.rgb;
     float ks = 0.22, sh = 36.0, metal = 0.0, envK = 0.06;
@@ -911,18 +917,18 @@ void main() {
             vec2 q = an.z > max(an.x, an.y) ? vP.xy : (an.x > an.y ? vP.yz : vP.xz);
             float dn = dot(Ng, craftUp);
             float lum = dot(base, vec3(0.299, 0.587, 0.114));
-            bool rcc = (shapeK == 1 && abs(vUV.y - 0.5) < 0.06) || (shapeK == 2 && vUV.y > 0.985);
+            bool rcc = (shapeK == 1 && abs(vUV.y - 0.5) < 0.06) || (shapeK == 2 && vUV.y > 0.968);
             if (rcc) {
-                base = vec3(0.32, 0.32, 0.34) * (0.88 + 0.22 * fbm(q * 3.5));
-                craftRough = 0.66; metal = 0.06; craftAO = 0.92;
+                base = vec3(0.30, 0.30, 0.32) * (0.90 + 0.16 * fbm(q * 2.5));
+                craftRough = 0.68; metal = 0.05; craftAO = 0.92;
                 ks = 0.12; sh = 16.0; envK = 0.05;
-            } else if (dn < -0.2 || lum < 0.4) {
+            } else if (dn < -0.30 || lum < 0.4) {
                 vec3 alb, Nw, orm;
                 sampleCraftPbr(Ng, vW, uvT, q3, 1, craftNormScale, camDist, alb, Nw, orm, lostNVar);
-                base = alb * 0.72;
+                base = alb * 0.96;
                 N = Nw;
                 craftAO = orm.r; craftRough = orm.g; metal = orm.b;
-                ks = 0.09; sh = 18.0; envK = 0.03;
+                ks = 0.08; sh = 16.0; envK = 0.03;
             } else {
                 // AFRSI quilted blankets: anti-aliased stitches fade smoothly before creating checkerboard moire
                 float stitchVis = fine(q.x * 140.0) * fine(q.y * 140.0) * (1.0 - smoothstep(10.0, 48.0, camDist));
@@ -942,7 +948,7 @@ void main() {
             }
         } else {
             vec2 uSample = (finish == 4) ? vec2(vUV.x * 1.0, vUV.y * 1.0) : uvT;
-            int useTri = isFlatCap ? 0 : craftTriplanar;
+            int useTri = isFlatCap ? 0 : (isConeSlope ? 1 : craftTriplanar);
             vec3 alb, Nw, orm;
             sampleCraftPbr(Ng, vW, uSample, q3, useTri, craftNormScale, camDist, alb, Nw, orm, lostNVar);
             if (finish == 5) {
@@ -1085,7 +1091,7 @@ void main() {
         float rough = craftRough >= 0.0 ? clamp(craftRough, 0.05, 1.0) : clamp(sqrt(2.0 / (sh + 2.0)) * 1.15, 0.05, 1.0);
         vec3 dndx = dFdx(N), dndy = dFdy(N);
         float nVar = clamp(dot(dndx, dndx) + dot(dndy, dndy), 0.0, 1.0);
-        rough = sqrt(clamp(rough * rough + min(0.32, nVar * 0.60 + lostNVar * lostNVar), 0.0025, 1.0));
+        rough = sqrt(clamp(rough * rough + min(0.38, nVar * 0.75 + lostNVar * lostNVar), 0.0025, 1.0));
         float a = rough * rough, a2 = a * a;
         vec3 F0 = mix(vec3(0.04), base, metal);
         float NV = max(dot(N, V), 1e-4);
@@ -2759,17 +2765,17 @@ bool ensureCraftTextures(int quality) {
     int targetRes = q == 0 ? 1024 : 2048;
     struct Cfg { int fin; int baseId; float m; float tint; float nrm; int tri; };
     const Cfg cfgs[] = {
-        {FIN_PAINT,    501,  6.8f, 0.98f, 0.42f, 0},
-        {FIN_METAL,    504,  2.6f, 0.72f, 0.44f, 0},
-        {FIN_FOAM,     507,  9.0f, 0.16f, 0.50f, 0},
-        {FIN_CARBON,   510,  0.85f, 0.35f, 0.46f, 0},
-        {FIN_NOZZLE,   513,  2.8f, 0.08f, 0.48f, 0},
-        {FIN_SOLAR,    516,  1.65f, 0.00f, 0.40f, 0},
-        {FIN_FOIL,     519,  2.45f, 0.00f, 0.78f, 1},
-        {FIN_ABLATOR,  522,  2.2f, 0.30f, 0.55f, 1},
-        {FIN_STEEL,    525,  7.3f, 0.45f, 0.42f, 0},
-        {FIN_CONCRETE, 528, 30.0f, 0.88f, 0.32f, 1},
-        {FIN_TILES,    531,  1.8f, 0.00f, 0.48f, 1},
+        {FIN_PAINT,    501,  6.8f, 0.98f, 0.30f, 0},
+        {FIN_METAL,    504,  2.6f, 0.72f, 0.36f, 0},
+        {FIN_FOAM,     507,  7.5f, 0.14f, 0.34f, 0},
+        {FIN_CARBON,   510,  0.85f, 0.35f, 0.36f, 0},
+        {FIN_NOZZLE,   513,  2.8f, 0.08f, 0.40f, 0},
+        {FIN_SOLAR,    516,  1.65f, 0.00f, 0.36f, 0},
+        {FIN_FOIL,     519,  2.45f, 0.00f, 0.72f, 1},
+        {FIN_ABLATOR,  522,  2.2f, 0.30f, 0.42f, 1},
+        {FIN_STEEL,    525,  7.3f, 0.45f, 0.36f, 0},
+        {FIN_CONCRETE, 528, 30.0f, 0.88f, 0.28f, 1},
+        {FIN_TILES,    531,  1.8f, 0.00f, 0.36f, 1},
     };
     size_t bytes = 0;
     bool allOk = true;
@@ -4478,6 +4484,7 @@ void shapePiece(const DrawCtx& c, Shape s, const Vec3d& d, const Matrix& M, Colo
 void lcyl(const DrawCtx& c, const Matrix& M, double z0, double h, double rb, double rt, Color col, double ox = 0, double oy = 0, float em = 0) {
     g_uv = {(float)(TAU * std::max(rb, rt)), (float)h};
     double mx = std::max(std::max(rb, rt), 1e-4);
+    g_scale = {(float)mx, (float)mx, (float)h};
     piece(c, frustum(rb, rt), MatrixMultiply(toMatrix(Mat3d{}, {ox, oy, z0}, mx, mx, h), M), col, em);
 }
 float smooth01(double t) {
@@ -4790,6 +4797,10 @@ int finishOf(const Component& k) {
     switch (k.func) {
     case Func::Tank: return finishForProp(k.prop);
     case Func::Structure:
+        if (k.material == 0 && (k.name.find("External tank") != std::string::npos || k.name.find("SOFI") != std::string::npos ||
+                                (k.color.r > 165 && k.color.g > 75 && k.color.g < 145 && k.color.b < 80)))
+            return FIN_FOAM;
+        return finishForMaterial(k.material);
     case Func::Wing:
     case Func::HeatShield: return finishForMaterial(k.material);
     case Func::Engine:
@@ -5096,9 +5107,16 @@ void drawCraft(const CraftVisual& cv, const Mat3d& rot, const Vec3d& origin, con
                         lcyl(c, M, -h / 2 + nozL, body, r, r, col, 0, 0, em);
                         for (int s = 1; s <= 3; s++)
                             lcyl(c, M, -h / 2 + nozL + body * s / 4.0 - 0.15, 0.3, r * 1.015, r * 1.015, joint, 0, 0, em);
+                        {
+                            FinScope mf(FIN_METAL);
+                            lcyl(c, M, h / 2 - noseL - 0.08, 0.20, r * 1.012, r * 1.006, Color{156, 160, 168, col.a}, 0, 0, em);
+                        }
                         lcyl(c, M, h / 2 - noseL, noseL * 0.55, r, r * 0.55, col, 0, 0, em);
-                        lcyl(c, M, h / 2 - noseL * 0.45, noseL * 0.4, r * 0.55, r * 0.12, col, 0, 0, em);
-                        lcyl(c, M, h / 2 - noseL * 0.05, noseL * 0.05, r * 0.12, 0.0, col, 0, 0, em);
+                        lcyl(c, M, h / 2 - noseL * 0.45, noseL * 0.38, r * 0.55, r * 0.15, col, 0, 0, em);
+                        {
+                            FinScope tf(FIN_METAL);
+                            lcyl(c, M, h / 2 - noseL * 0.07, noseL * 0.07, r * 0.15, 0.0, Color{122, 126, 134, col.a}, 0, 0, em);
+                        }
                     } else {
                         lcyl(c, M, -h / 2 + nozL, std::max(0.01, h - nozL - r * 1.2), r, r, col, 0, 0, em);
                         lcyl(c, M, h / 2 - r * 1.2, r * 1.2, r, 0.0, col, 0, 0, em);
@@ -5470,6 +5488,16 @@ void drawCraft(const CraftVisual& cv, const Mat3d& rot, const Vec3d& origin, con
                     FinScope tf(FIN_CARBON);
                     lcyl(c, M, -h / 2 + h * 0.83, h * 0.14, r * 0.31, r * 0.07, Color{76, 80, 86, col.a}, 0, 0, em);
                     lcyl(c, M, -h / 2 + h * 0.97, h * 0.03, r * 0.07, k.dims.y, Color{62, 66, 72, col.a}, 0, 0, em);
+                }
+            } else if (fin == FIN_FOAM && k.shape == Shape::Cylinder && k.dims.y < k.dims.x * 0.25) {
+                // External cryogenic tank SOFI foam nose cone + real NASA aluminum/composite nose cap & lightning spike
+                double rb = k.dims.x, rt = k.dims.y;
+                double rSplit = rb + (rt - rb) * 0.91;
+                lcyl(c, M, -h / 2, h * 0.91, rb, rSplit, col, 0, 0, em);
+                {
+                    FinScope mf(FIN_METAL);
+                    lcyl(c, M, -h / 2 + h * 0.91, h * 0.07, rSplit, std::max(rt, rb * 0.06), Color{154, 158, 166, col.a}, 0, 0, em);
+                    lcyl(c, M, -h / 2 + h * 0.98, h * 0.02, std::max(rt, rb * 0.06), std::max(rt * 0.45, 0.02), Color{112, 116, 124, col.a}, 0, 0, em);
                 }
             } else shapePiece(c, k.shape, k.dims, M, col, em);
             break;
@@ -6203,15 +6231,107 @@ RenderTexture2D makeHdrTarget(int w, int h, bool withDepth) {
     return t;
 }
 
+// OpenGL 3.3 core multisampled FBO hooks (restores hardware 4x MSAA inside the HDR bloom pass)
+struct GlMsaaApi {
+    typedef unsigned int GLuint;
+    typedef unsigned int GLenum;
+    typedef int GLint;
+    typedef int GLsizei;
+    typedef void(__stdcall* PGenFbo)(GLsizei, GLuint*);
+    typedef void(__stdcall* PDelFbo)(GLsizei, const GLuint*);
+    typedef void(__stdcall* PBindFbo)(GLenum, GLuint);
+    typedef GLenum(__stdcall* PCheckFbo)(GLenum);
+    typedef void(__stdcall* PBlitFbo)(GLint, GLint, GLint, GLint, GLint, GLint, GLint, GLint, unsigned int, GLenum);
+    typedef void(__stdcall* PGenRbo)(GLsizei, GLuint*);
+    typedef void(__stdcall* PDelRbo)(GLsizei, const GLuint*);
+    typedef void(__stdcall* PBindRbo)(GLenum, GLuint);
+    typedef void(__stdcall* PRboStorageMs)(GLenum, GLsizei, GLenum, GLsizei, GLsizei);
+    typedef void(__stdcall* PFboRbo)(GLenum, GLenum, GLenum, GLuint);
+    PGenFbo genFbo = nullptr;
+    PDelFbo delFbo = nullptr;
+    PBindFbo bindFbo = nullptr;
+    PCheckFbo checkFbo = nullptr;
+    PBlitFbo blitFbo = nullptr;
+    PGenRbo genRbo = nullptr;
+    PDelRbo delRbo = nullptr;
+    PBindRbo bindRbo = nullptr;
+    PRboStorageMs rboStorageMs = nullptr;
+    PFboRbo fboRbo = nullptr;
+    bool tried = false, ok = false;
+    static bool valid(void* p) {
+        uintptr_t u = (uintptr_t)p;
+        return u > 3 && u != (uintptr_t)-1;
+    }
+    bool load() {
+        if (tried) return ok;
+        tried = true;
+        void* p0 = wglGetProcAddress("glGenFramebuffers");
+        void* p1 = wglGetProcAddress("glDeleteFramebuffers");
+        void* p2 = wglGetProcAddress("glBindFramebuffer");
+        void* p3 = wglGetProcAddress("glCheckFramebufferStatus");
+        void* p4 = wglGetProcAddress("glBlitFramebuffer");
+        void* p5 = wglGetProcAddress("glGenRenderbuffers");
+        void* p6 = wglGetProcAddress("glDeleteRenderbuffers");
+        void* p7 = wglGetProcAddress("glBindRenderbuffer");
+        void* p8 = wglGetProcAddress("glRenderbufferStorageMultisample");
+        void* p9 = wglGetProcAddress("glFramebufferRenderbuffer");
+        if (valid(p0) && valid(p1) && valid(p2) && valid(p3) && valid(p4) &&
+            valid(p5) && valid(p6) && valid(p7) && valid(p8) && valid(p9)) {
+            genFbo = (PGenFbo)p0; delFbo = (PDelFbo)p1; bindFbo = (PBindFbo)p2; checkFbo = (PCheckFbo)p3; blitFbo = (PBlitFbo)p4;
+            genRbo = (PGenRbo)p5; delRbo = (PDelRbo)p6; bindRbo = (PBindRbo)p7; rboStorageMs = (PRboStorageMs)p8; fboRbo = (PFboRbo)p9;
+            ok = true;
+        }
+        return ok;
+    }
+} g_glMsaa;
+
 bool g_hdrOn = false, g_hdrFail = false, g_hdrActivePass = false;
-RenderTexture2D g_hdrScene{}, g_bloomA{}, g_bloomB{};
+RenderTexture2D g_hdrScene{}, g_bloomA{}, g_bloomB{}, g_hdrMsaaTarget{};
+unsigned g_hdrMsaaFbo = 0, g_hdrMsaaColRbo = 0, g_hdrMsaaDepRbo = 0;
 Shader g_shBright{}, g_shBlur{}, g_shComp{};
 int g_blurTexel = -1, g_compBloom = -1, g_compExp = -1, g_compK = -1;
 
 void releaseHdrTargets() {
+    if (g_glMsaa.ok) {
+        if (g_hdrMsaaFbo) { g_glMsaa.delFbo(1, &g_hdrMsaaFbo); g_hdrMsaaFbo = 0; }
+        if (g_hdrMsaaColRbo) { g_glMsaa.delRbo(1, &g_hdrMsaaColRbo); g_hdrMsaaColRbo = 0; }
+        if (g_hdrMsaaDepRbo) { g_glMsaa.delRbo(1, &g_hdrMsaaDepRbo); g_hdrMsaaDepRbo = 0; }
+    }
+    g_hdrMsaaTarget = {};
     if (g_hdrScene.id) { UnloadRenderTexture(g_hdrScene); g_hdrScene = {}; }
     if (g_bloomA.id) { UnloadRenderTexture(g_bloomA); g_bloomA = {}; }
     if (g_bloomB.id) { UnloadRenderTexture(g_bloomB); g_bloomB = {}; }
+}
+void createHdrMsaaTarget(int w, int h) {
+    if (!g_glMsaa.load()) return;
+    int maxSamples = 0;
+    glGetIntegerv(0x8D57u /*GL_MAX_SAMPLES*/, &maxSamples);
+    int samples = std::clamp(maxSamples, 0, 4);
+    if (samples < 2) return;
+    g_glMsaa.genFbo(1, &g_hdrMsaaFbo);
+    g_glMsaa.genRbo(1, &g_hdrMsaaColRbo);
+    g_glMsaa.genRbo(1, &g_hdrMsaaDepRbo);
+    g_glMsaa.bindFbo(0x8D40u /*GL_FRAMEBUFFER*/, g_hdrMsaaFbo);
+    g_glMsaa.bindRbo(0x8D41u /*GL_RENDERBUFFER*/, g_hdrMsaaColRbo);
+    g_glMsaa.rboStorageMs(0x8D41u, samples, 0x881Au /*GL_RGBA16F*/, w, h);
+    g_glMsaa.fboRbo(0x8D40u, 0x8CE0u /*GL_COLOR_ATTACHMENT0*/, 0x8D41u, g_hdrMsaaColRbo);
+    g_glMsaa.bindRbo(0x8D41u, g_hdrMsaaDepRbo);
+    g_glMsaa.rboStorageMs(0x8D41u, samples, 0x81A6u /*GL_DEPTH_COMPONENT24*/, w, h);
+    g_glMsaa.fboRbo(0x8D40u, 0x8D00u /*GL_DEPTH_ATTACHMENT*/, 0x8D41u, g_hdrMsaaDepRbo);
+    unsigned status = g_glMsaa.checkFbo(0x8D40u);
+    g_glMsaa.bindRbo(0x8D41u, 0);
+    g_glMsaa.bindFbo(0x8D40u, 0);
+    if (status == 0x8CD5u /*GL_FRAMEBUFFER_COMPLETE*/) {
+        g_hdrMsaaTarget = {};
+        g_hdrMsaaTarget.id = g_hdrMsaaFbo;
+        g_hdrMsaaTarget.texture.width = w;
+        g_hdrMsaaTarget.texture.height = h;
+    } else {
+        g_glMsaa.delFbo(1, &g_hdrMsaaFbo); g_hdrMsaaFbo = 0;
+        g_glMsaa.delRbo(1, &g_hdrMsaaColRbo); g_hdrMsaaColRbo = 0;
+        g_glMsaa.delRbo(1, &g_hdrMsaaDepRbo); g_hdrMsaaDepRbo = 0;
+        g_hdrMsaaTarget = {};
+    }
 }
 bool ensureHdrResources() {
     if (g_hdrFail) return false;
@@ -6245,6 +6365,7 @@ bool ensureHdrResources() {
             g_hdrFail = true;
             return false;
         }
+        createHdrMsaaTarget(w, h);
     }
     return true;
 }
@@ -6402,7 +6523,7 @@ bool setHdrBloom(bool on) {
     return g_hdrOn;
 }
 bool hdrBloomActive() { return g_hdrOn && !g_hdrFail; }
-unsigned currentHdrFbo() { return g_hdrActivePass ? g_hdrScene.id : 0u; }
+unsigned currentHdrFbo() { return g_hdrActivePass ? (g_hdrMsaaFbo ? g_hdrMsaaFbo : g_hdrScene.id) : 0u; }
 int currentHdrWidth() { return g_hdrActivePass ? g_hdrScene.texture.width : GetRenderWidth(); }
 int currentHdrHeight() { return g_hdrActivePass ? g_hdrScene.texture.height : GetRenderHeight(); }
 
@@ -6410,7 +6531,7 @@ bool beginHdrPass() {
     if (!g_hdrOn || !ensureHdrResources()) return false;
     g_hdrActivePass = true;
     if (shipHdrPass >= 0) setI(shipShader, shipHdrPass, 1);
-    BeginTextureMode(g_hdrScene);
+    BeginTextureMode(g_hdrMsaaFbo ? g_hdrMsaaTarget : g_hdrScene);
     rlScalef(g_uiScale, g_uiScale, 1.0f);
     return true;
 }
@@ -6422,6 +6543,12 @@ void endHdrPass(float exposure, float bloomStrength) {
     if (shipHdrPass >= 0) setI(shipShader, shipHdrPass, 0);
     int bw = g_bloomA.texture.width, bh = g_bloomA.texture.height;
     int sw = g_hdrScene.texture.width, sh = g_hdrScene.texture.height;
+    if (g_hdrMsaaFbo && g_glMsaa.ok) {
+        g_glMsaa.bindFbo(0x8CA8u /*GL_READ_FRAMEBUFFER*/, g_hdrMsaaFbo);
+        g_glMsaa.bindFbo(0x8CA9u /*GL_DRAW_FRAMEBUFFER*/, g_hdrScene.id);
+        g_glMsaa.blitFbo(0, 0, sw, sh, 0, 0, sw, sh, 0x00004000u /*GL_COLOR_BUFFER_BIT*/, 0x2600u /*GL_NEAREST*/);
+        g_glMsaa.bindFbo(0x8D40u /*GL_FRAMEBUFFER*/, 0);
+    }
     // 1. Bright-pass extract into quarter-res g_bloomA
     BeginTextureMode(g_bloomA);
     ClearBackground(BLACK);
