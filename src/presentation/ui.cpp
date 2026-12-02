@@ -446,6 +446,7 @@ void ensureGlyphs(const std::string& s) {
 
 extern int g_numPressId;
 extern bool g_numDragging;
+extern bool g_numSelAll;
 static int g_sliderDragId = -1;
 static bool g_sliderSeen = false;
 static bool g_numPressSeen = false;
@@ -461,9 +462,10 @@ void beginFrame() {
     if (focusId >= 0 && !g_focusSeen) {
         focusId = -1;
         g_editId = -1;
+        g_numSelAll = false;
     }
     g_focusSeen = false;
-    if (g_numPressId >= 0 && (!g_numPressSeen || !IsMouseButtonDown(MOUSE_BUTTON_LEFT))) {
+    if (g_numPressId >= 0 && !g_numPressSeen) {
         g_numPressId = -1;
         g_numDragging = false;
     }
@@ -500,6 +502,7 @@ void cancelEdit() {
     g_editId = -1;
     g_numPressId = -1;
     g_numDragging = false;
+    g_numSelAll = false;
     g_sliderDragId = -1;
 }
 void blockRect(Rectangle r) {
@@ -964,8 +967,20 @@ bool textInput(Rectangle r, std::string& s, int maxLen, int id) {
 // a press on a number field: a drag sideways changes the value, a click (no drag) starts typing
 int g_numPressId = -1;
 bool g_numDragging = false;
+bool g_numSelAll = false;
 float g_numPressX = 0;
 double g_numV0 = 0;
+
+static char mapNumericChar(int ch) {
+    if ((ch >= '0' && ch <= '9') || ch == '.' || ch == '-' || ch == '+' || ch == 'e' || ch == 'E') return (char)ch;
+    if (ch >= 0xFF10 && ch <= 0xFF19) return (char)('0' + (ch - 0xFF10)); // full-width ０-９
+    if (ch == 0xFF0E || ch == 0x3002) return '.';                         // full-width ． / 。
+    if (ch == 0xFF0D || ch == 0x2212 || ch == 0x30FC || ch == 0x2010) return '-'; // full-width － / − / ー
+    if (ch == 0xFF0B) return '+';                                         // full-width ＋
+    if (ch == 0xFF45) return 'e';
+    if (ch == 0xFF25) return 'E';
+    return 0;
+}
 
 bool numberField(Rectangle r, double& v, int prec, const char* unit, int id, double lo, double hi, double dragStep, double snap) {
     int& editId = g_editId;
@@ -973,6 +988,15 @@ bool numberField(Rectangle r, double& v, int prec, const char* unit, int id, dou
     bool h = hovered(r);
     if (h) overNow = true;
     bool changed = false;
+    auto startTyping = [&]() {
+        editId = id;
+        focusId = id;
+        char b[48];
+        std::snprintf(b, sizeof b, "%.*f", prec, v);
+        buf = b;
+        g_numSelAll = true;
+        while (GetCharPressed() > 0) {} // discard any stale characters queued before the click
+    };
     if (g_numPressId == id) {
         g_focusSeen = true; // (keeps the press alive while the mouse is off the field)
         g_numPressSeen = true;
@@ -995,14 +1019,7 @@ bool numberField(Rectangle r, double& v, int prec, const char* unit, int id, dou
             bool click = !g_numDragging;
             g_numPressId = -1;
             g_numDragging = false;
-            if (click) {
-                // a click: type a value
-                editId = id;
-                focusId = id;
-                char b[48];
-                std::snprintf(b, sizeof b, "%.*f", prec, v);
-                buf = b;
-            }
+            if (click) startTyping();
         }
     }
     auto apply = [&]() {
@@ -1013,24 +1030,62 @@ bool numberField(Rectangle r, double& v, int prec, const char* unit, int id, dou
             if (nv != v) { v = nv; changed = true; }
         }
         editId = -1;
+        g_numSelAll = false;
         if (focusId == id) focusId = -1;
     };
     if (editId == id) {
+        bool ctrl = IsKeyDown(KEY_LEFT_CONTROL) || IsKeyDown(KEY_RIGHT_CONTROL);
+        if (ctrl && IsKeyPressed(KEY_A)) g_numSelAll = true;
+        if (ctrl && IsKeyPressed(KEY_C) && !buf.empty()) SetClipboardText(buf.c_str());
+        if (ctrl && IsKeyPressed(KEY_V)) {
+            if (const char* clip = GetClipboardText()) {
+                std::string clean;
+                const unsigned char* p = (const unsigned char*)clip;
+                while (*p && clean.size() < 24) {
+                    int cp = 0, len = 0;
+                    cp = GetCodepointNext((const char*)p, &len);
+                    if (len <= 0) break;
+                    p += len;
+                    if (char c = mapNumericChar(cp)) clean.push_back(c);
+                }
+                if (!clean.empty()) {
+                    if (g_numSelAll) { buf = clean; g_numSelAll = false; }
+                    else if (buf.size() + clean.size() <= 24) buf += clean;
+                    else buf = (buf + clean).substr(0, 24);
+                }
+            }
+        }
+        if (IsKeyPressed(KEY_LEFT) || IsKeyPressed(KEY_RIGHT) || IsKeyPressed(KEY_HOME) || IsKeyPressed(KEY_END))
+            g_numSelAll = false;
         int ch;
-        while ((ch = GetCharPressed()) > 0)
-            if ((ch >= '0' && ch <= '9') || ch == '.' || ch == '-' || ch == '+' || ch == 'e' || ch == 'E')
-                if (buf.size() < 24) buf.push_back((char)ch);
-        if ((IsKeyPressed(KEY_BACKSPACE) || IsKeyPressedRepeat(KEY_BACKSPACE)) && !buf.empty()) buf.pop_back();
+        while ((ch = GetCharPressed()) > 0) {
+            if (ctrl) continue;
+            if (char c = mapNumericChar(ch)) {
+                if (g_numSelAll) { buf.clear(); g_numSelAll = false; }
+                if (buf.size() < 24) buf.push_back(c);
+            }
+        }
+        if (IsKeyPressed(KEY_BACKSPACE) || IsKeyPressedRepeat(KEY_BACKSPACE) || IsKeyPressed(KEY_DELETE)) {
+            if (g_numSelAll) { buf.clear(); g_numSelAll = false; }
+            else if (!buf.empty()) buf.pop_back();
+        }
         if (IsKeyPressed(KEY_ENTER) || IsKeyPressed(KEY_KP_ENTER) || IsKeyPressed(KEY_TAB)) apply();
-        else if (IsKeyPressed(KEY_ESCAPE)) { editId = -1; if (focusId == id) focusId = -1; }
-        else if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT) && !h) apply();
+        else if (IsKeyPressed(KEY_ESCAPE)) { editId = -1; g_numSelAll = false; if (focusId == id) focusId = -1; }
+        else if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
+            if (h) { g_numSelAll = false; anyClickConsumed = true; }
+            else apply();
+        }
     } else if (h && IsMouseButtonPressed(MOUSE_BUTTON_LEFT) && !anyClickConsumed && g_numPressId < 0) {
         anyClickConsumed = true;
-        g_numPressId = id;
-        g_numPressSeen = true;
-        g_numDragging = false;
-        g_numPressX = GetMousePosition().x;
-        g_numV0 = v;
+        if (!IsMouseButtonDown(MOUSE_BUTTON_LEFT)) {
+            startTyping();
+        } else {
+            g_numPressId = id;
+            g_numPressSeen = true;
+            g_numDragging = false;
+            g_numPressX = GetMousePosition().x;
+            g_numV0 = v;
+        }
     }
     if (h && !(editId == id) && g_numPressId < 0) g_ewReq = true; // (the sideways arrows: it can be dragged)
     bool editing = editId == id;
@@ -1046,8 +1101,14 @@ bool numberField(Rectangle r, double& v, int prec, const char* unit, int id, dou
         shown = b;
     }
     Vector2 m = measure(shown, 14);
-    text(shown, r.x + r.width - m.x - 8, r.y + (r.height - m.y) / 2, 14, col::text);
-    if (editing && ((int)(GetTime() * 2) % 2 == 0))
+    float tx = r.x + r.width - m.x - 8;
+    if (editing && g_numSelAll && !shown.empty()) {
+        float sx = std::max(r.x + 4, tx - 2);
+        float sw = std::min(r.x + r.width - 6, tx + m.x + 2) - sx;
+        if (sw > 1) DrawRectangleRec({sx, r.y + 5, sw, r.height - 10}, Color{56, 189, 248, 90});
+    }
+    text(shown, tx, r.y + (r.height - m.y) / 2, 14, col::text);
+    if (editing && !g_numSelAll && ((int)(GetTime() * 2) % 2 == 0))
         DrawRectangle((int)(r.x + r.width - 6), (int)(r.y + 6), 2, (int)(r.height - 12), col::accent);
     return changed;
 }
@@ -1079,9 +1140,17 @@ bool repeatButton(Rectangle r, Icon ic, bool enabled) {
 bool spinField(Rectangle r, double& v, double step, double lo, double hi, int prec, const char* unit, int id) {
     bool ch = false;
     double k = IsKeyDown(KEY_LEFT_SHIFT) || IsKeyDown(KEY_RIGHT_SHIFT) ? 5 : 1;
-    if (repeatButton({r.x, r.y, 30, r.height}, Icon::Minus, v > lo)) { v = std::max(lo, v - step * k); ch = true; }
+    if (repeatButton({r.x, r.y, 30, r.height}, Icon::Minus, v > lo)) {
+        if (g_editId == id) { g_editId = -1; g_numSelAll = false; if (focusId == id) focusId = -1; }
+        v = std::max(lo, v - step * k);
+        ch = true;
+    }
     if (numberField({r.x + 34, r.y, r.width - 68, r.height}, v, prec, unit, id, lo, hi, step / 8, step)) ch = true;
-    if (repeatButton({r.x + r.width - 30, r.y, 30, r.height}, Icon::Plus, v < hi)) { v = std::min(hi, v + step * k); ch = true; }
+    if (repeatButton({r.x + r.width - 30, r.y, 30, r.height}, Icon::Plus, v < hi)) {
+        if (g_editId == id) { g_editId = -1; g_numSelAll = false; if (focusId == id) focusId = -1; }
+        v = std::min(hi, v + step * k);
+        ch = true;
+    }
     if (ch) {
         double q = std::pow(10.0, prec);
         v = std::clamp(std::round(v * q) / q, lo, hi);

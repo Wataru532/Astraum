@@ -118,6 +118,60 @@ void flattenHeights(float* hgt, int w, int h, int ox, int oy, int fw, int fh) {
         v = (float)(v * std::clamp((ang - in) / (out - in), 0.0, 1.0));
     });
 }
+// Earth's SRTM heightmap comes from an 8-bit grayscale ramp (~36.4 m/step), which creates flat staircase terraces
+// on plains and hills. Relax those terraces smoothly while staying strictly within +-0.5 step (+-18.2 m) of every
+// measured pixel, keeping sea at 0 m and stitching tile borders cleanly (1D relaxation along edges, fixed corners).
+void dequantizeEarthHeights(float* h, int w, int hgt, bool wrapX) {
+    if (w < 3 || hgt < 3) return;
+    const size_t n = (size_t)w * hgt;
+    std::vector<float> orig(h, h + n), tmp(n);
+    constexpr float HALF_STEP = 18.2f;
+    for (int pass = 0; pass < 4; pass++) {
+        for (int y = 0; y < hgt; y++) {
+            const int row = y * w;
+            for (int x = 0; x < w; x++) {
+                float o = orig[row + x];
+                if (o <= 0.25f) {
+                    tmp[row + x] = 0.0f;
+                    continue;
+                }
+                bool edgeY = (y == 0 || y == hgt - 1);
+                bool edgeX = !wrapX && (x == 0 || x == w - 1);
+                if (edgeX && edgeY) {
+                    tmp[row + x] = h[row + x];
+                    continue;
+                }
+                float sum = 0.0f;
+                int cnt = 0;
+                auto add = [&](int nx, int ny) {
+                    float v = h[ny * w + nx];
+                    if (v > 0.25f) { sum += v; cnt++; }
+                };
+                if (!edgeX) {
+                    int xl = x > 0 ? x - 1 : w - 1;
+                    int xr = x + 1 < w ? x + 1 : 0;
+                    add(xl, y);
+                    add(xr, y);
+                }
+                if (!edgeY) {
+                    add(x, y - 1);
+                    add(x, y + 1);
+                }
+                float cur = h[row + x];
+                if (cnt > 0) {
+                    float avg = (cur * 2.0f + sum) / (2.0f + cnt);
+                    float lo = std::max(0.5f, o - HALF_STEP);
+                    float hi = o + HALF_STEP;
+                    tmp[row + x] = std::clamp(avg, lo, hi);
+                } else {
+                    tmp[row + x] = cur;
+                }
+            }
+        }
+        std::memcpy(h, tmp.data(), n * sizeof(float));
+    }
+}
+
 void flattenLaunchSites(Map& m) { flattenHeights(m.height.data(), m.w, m.h, 0, 0, m.w, m.h); }
 
 // ---- generated relief: value-noise hills and a crater population, deterministic per body
@@ -346,7 +400,10 @@ bool decodeHeightTile(const HiSrc& s, int key, std::vector<float>& h) {
     Map m;
     if (!decodeHeight(p, n, m) || m.w != s.height.tw || m.h != s.height.th) return false;
     h = std::move(m.height);
-    if (s.earth) flattenHeights(h.data(), s.height.tw, s.height.th, (key % DET_GW) * s.height.tw, (key / DET_GW) * s.height.th, s.height.fw, s.height.fh);
+    if (s.earth) {
+        dequantizeEarthHeights(h.data(), s.height.tw, s.height.th, false);
+        flattenHeights(h.data(), s.height.tw, s.height.th, (key % DET_GW) * s.height.tw, (key / DET_GW) * s.height.th, s.height.fw, s.height.fh);
+    }
     return true;
 }
 
@@ -674,7 +731,10 @@ void init(const Universe& U) {
         Map m;
         if (!decodeHeight(hd, hs, m)) continue;
         m.colorFile.assign((const unsigned char*)cd, (const unsigned char*)cd + cs);
-        if (std::string(s.body) == "Earth") flattenLaunchSites(m);
+        if (std::string(s.body) == "Earth") {
+            dequantizeEarthHeights(m.height.data(), m.w, m.h, true);
+            flattenLaunchSites(m);
+        }
         g_byBody[body] = (int)g_maps.size();
         g_maps.push_back(std::move(m));
     }
@@ -792,35 +852,58 @@ double microRelief(int body, const Vec3d& d, double minWl) {
     if (flat <= 0) return 0;
     // roughness from the map: steeper (mountains, crater walls) means rougher at the smaller scales too
     double L0 = mb.lambda0, h0 = mapHeight(body, n);
-    if (mb.sea && h0 < 0.5) return 0; // the sea
+    if (mb.sea && h0 <= 0.25) return 0; // the sea
+    double coast = 1.0;
+    if (mb.sea) {
+        double t = std::clamp((h0 - 0.25) / 60.0, 0.0, 1.0);
+        coast = t * t * (3.0 - 2.0 * t); // smooth coastal rise: no artificial shoreline cliffs
+    }
     Vec3d e = norm(cross(Vec3d{0, 0, 1}, n) + Vec3d{1e-9, 0, 0}), nn = cross(n, e);
     double dAng = L0 / mb.R;
     double gE = mapHeight(body, norm(n + e * dAng)) - h0, gN = mapHeight(body, norm(n + nn * dAng)) - h0;
     double slope = std::sqrt(gE * gE + gN * gN) / L0;
-    double amp0 = L0 * (mb.airless ? 0.008 : 0.005) + L0 * 0.08 * std::min(slope, 0.6);
-    if (mb.sea) amp0 *= std::clamp(h0 / 300.0, 0.25, 1.0); // coastal lowlands are gentle
+    double amp0 = mb.airless ? (L0 * 0.0075 + L0 * 0.095 * std::min(slope, 0.65))
+                             : (L0 * 0.0018 + L0 * 0.095 * std::min(slope, 0.65));
+    if (mb.sea) amp0 *= coast * (0.35 + 0.65 * std::clamp(h0 / 400.0, 0.0, 1.0));
     Vec3d p = n * mb.R; // body-fixed metres
+    // gentle domain warp on larger scales so mountain ridges and valleys curve organically
+    uint32_t sd = mb.seed;
+    Vec3d pw = p;
+    if (!mb.airless) {
+        double wScale = L0 * 1.4;
+        double wx = gnoise(p.x / wScale, p.y / wScale, p.z / wScale, sd ^ 0x5f3759dfu);
+        double wy = gnoise(p.x / wScale + 13.7, p.y / wScale - 7.3, p.z / wScale + 5.1, sd ^ 0x2c1b3c6du);
+        double wz = gnoise(p.x / wScale - 9.2, p.y / wScale + 11.4, p.z / wScale - 3.8, sd ^ 0x7f4a7c15u);
+        pw = p + Vec3d{wx, wy, wz} * (L0 * 0.28);
+    }
+    double ridgeMix = mb.airless ? 0.35 : std::clamp(slope * 4.5, 0.22, 1.0);
     double h = 0, wl = L0, amp = amp0;
     minWl = std::max(minWl, 1.0);
-    uint32_t sd = mb.seed;
     for (int o = 0; o < 14 && wl >= minWl; o++) {
         double fade = std::clamp(wl / minWl - 1.0, 0.0, 1.0); // (the last octave fades in: no popping)
-        double v = gnoise(p.x / wl, p.y / wl, p.z / wl, sd + o * 977u);
-        if (o < 3 && !mb.airless) v = 0.6 - std::fabs(v) * 1.6; // ridges on the larger scales (eroded land)
+        const Vec3d& q = (o < 4 && !mb.airless) ? pw : p;
+        double v = gnoise(q.x / wl, q.y / wl, q.z / wl, sd + o * 977u);
+        if (o < 4) {
+            // strictly zero-mean ridged multifractal: sharp mountain crests & incised valleys without height bias
+            double ridge = (0.215 - std::fabs(v)) * 1.85;
+            v = v + (ridge - v) * ridgeMix;
+        }
         h += v * amp * fade;
         wl *= 0.5;
-        amp *= 0.5548; // 0.5^0.85, fractal: rougher at the small scales than smooth hills
+        amp *= 0.54; // natural fractal Hurst ~0.89: crisp rocky detail without spiky noise aliasing
     }
     if (mb.airless) {
         // craters of all sizes below the maps (the airless bodies are saturated with them)
         double cell = L0 * 0.6;
         double soft = mb.sea ? 0 : 1;
         for (int k = 0; k < 6 && cell * 0.25 >= minWl; k++) {
-            h += craterField(p, cell, sd ^ (0x9e37u + k * 131u), 0.6) * soft;
+            h += craterField(p, cell, sd ^ (0x9e37u + k * 131u), 0.62) * soft;
             cell *= 0.33;
         }
     }
-    return h * flat;
+    double out = h * flat;
+    if (mb.sea && h0 + out < 0.25) out = 0.25 - h0; // keep land above sea level
+    return out;
 }
 
 double height(int body, const Vec3d& d) { return mapHeight(body, d) + microRelief(body, d, 1.0); }

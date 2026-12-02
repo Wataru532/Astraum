@@ -146,26 +146,100 @@ float vnoiseP(vec3 x, int per) {
                mix(mix(hash(vec3(i0.x, i0.y, i1.z)), hash(vec3(i1.x, i0.y, i1.z)), f.x),
                    mix(hash(vec3(i0.x, i1.y, i1.z)), hash(vec3(i1.x, i1.y, i1.z)), f.x), f.y), f.z);
 }
-// ground detail from 512 m down to ~1 m wavelength (body-fixed metres): albedo variation (returned)
-// and relief height in metres (hgt). Octaves finer than ~2 pixels fade out, so the texture gets
-// finer with distance - the main depth cue on a smooth sphere.
-float groundDetail(vec3 pb, float pxSize, int maxOct, out float hgt) {
-    float a = 0.0, amp = 1.0, norm = 0.0, f = 1.0 / 512.0;
-    int per = 32; // 16384 m * f
-    hgt = 0.0;
-    for (int k = 0; k < 10; k++) {
+// value noise with exact C2 quintic analytical gradient on a periodic lattice
+vec4 vnoisePD(vec3 x, int per) {
+    ivec3 i = ivec3(floor(x));
+    vec3 f = fract(x);
+    vec3 u = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
+    vec3 du = 30.0 * f * f * (f * (f - 2.0) + 1.0);
+    ivec3 i0 = ivec3(mod(vec3(i), float(per))), i1 = (i0 + 1) % per;
+    float a = hash(vec3(i0.x, i0.y, i0.z));
+    float b = hash(vec3(i1.x, i0.y, i0.z));
+    float c = hash(vec3(i0.x, i1.y, i0.z));
+    float d = hash(vec3(i1.x, i1.y, i0.z));
+    float e = hash(vec3(i0.x, i0.y, i1.z));
+    float f1 = hash(vec3(i1.x, i0.y, i1.z));
+    float g = hash(vec3(i0.x, i1.y, i1.z));
+    float h = hash(vec3(i1.x, i1.y, i1.z));
+    float k0 = a;
+    float k1 = b - a;
+    float k2 = c - a;
+    float k3 = e - a;
+    float k4 = a - b - c + d;
+    float k5 = a - c - e + g;
+    float k6 = a - b - e + f1;
+    float k7 = -a + b + c - d + e - f1 - g + h;
+    float val = k0 + k1 * u.x + k2 * u.y + k3 * u.z + k4 * u.x * u.y + k5 * u.y * u.z + k6 * u.z * u.x + k7 * u.x * u.y * u.z;
+    vec3 grad = du * vec3(k1 + k4 * u.y + k6 * u.z + k7 * u.y * u.z,
+                          k2 + k5 * u.z + k4 * u.x + k7 * u.z * u.x,
+                          k3 + k6 * u.x + k5 * u.y + k7 * u.x * u.y);
+    return vec4(val, grad);
+}
+// Crisp scale-adaptive ground detail from 4096 m down to 0.125 m wavelength (body-fixed metres) with exact
+// per-pixel analytical surface gradient (no 2x2 quad blockiness) and band-pass weighting so fine pebbles/grain
+// stay razor-sharp right under the lander while coarser landforms break up satellite blur from high altitude.
+float groundDetail(vec3 pb, float hMeters, float pxSize, int maxOct,
+                   float rockiness, float strataW, float craterW,
+                   out vec3 gradB, out float ridgeAcc, out float strataG) {
+    vec3 p = mod(pb, 16384.0);
+    float a = 0.0, norm = 0.0, f = 1.0 / 4096.0;
+    float slopeK = mix(0.26, 0.56, rockiness);
+    int per = 4; // 16384 m * f
+    gradB = vec3(0.0);
+    ridgeAcc = 0.0;
+    strataG = 0.0;
+    float ridgeNorm = 0.0;
+    float warpVal = 0.0;
+    for (int k = 0; k < 16; k++) {
         if (k >= maxOct) break;
-        float fade = 1.0 - smoothstep(0.12, 0.45, pxSize * f);
-        if (fade <= 0.0) break;
-        float v = vnoiseP(pb * f + vec3(float(k) * 17.0, float(k) * 31.0, float(k) * 5.0), per) - 0.5;
-        a += v * amp * fade;
-        norm += amp;
-        hgt += v * fade * 0.05 / f;
-        amp *= 0.78;
+        float s = pxSize * f;
+        float hiFade = 1.0 - smoothstep(0.14, 0.44, s);
+        if (hiFade <= 0.0) break;
+        // band-pass weight: keeps visible screen-scale octaves strong at every altitude (0.5 m .. 180 km)
+        float loFade = mix(0.16, 1.0, smoothstep(0.0005, 0.014, s));
+        float wOct = hiFade * loFade;
+        if (k < 3) wOct *= 1.0 - smoothstep(140.0, 480.0, pxSize);
+        vec3 ofs = vec3(float(k) * 17.0, float(k) * 31.0, float(k) * 5.0);
+        vec4 nv = vnoisePD(p * f + ofs, per);
+        float v = nv.x - 0.5;
+        vec3 gv = nv.yzw; // wrt (p * f): dimensionless slope when scaled by slopeK
+        if (k == 2 || k == 6) warpVal += v * 0.5;
+        float r = sqrt(v * v + 0.004);
+        float rv = 0.23 - r;
+        vec3 rg = (-v / r) * gv;
+        float rk = rockiness * (k < 8 ? 0.85 : 0.60);
+        float val = mix(v, rv * 1.50, rk);
+        vec3 g = mix(gv, rg * 1.30, rk);
+        // micro-pockmark craters on rocky/airless worlds (reuses octaves 5..12 with zero extra hashes)
+        if (craterW > 0.01 && k >= 5 && k <= 12) {
+            float pit = smoothstep(0.73, 0.90, nv.x);
+            float rim = smoothstep(0.64, 0.75, nv.x) * (1.0 - pit);
+            val += (rim * 0.24 - pit * 0.45) * craterW;
+            float dPit = (nv.x > 0.73 && nv.x < 0.90) ? 1.0 : 0.0;
+            g += gv * ((rim * 0.9 - dPit * 1.6) * craterW);
+        }
+        a += val * wOct;
+        norm += wOct;
+        ridgeAcc += rv * wOct;
+        ridgeNorm += wOct;
+        gradB += g * (slopeK * wOct);
         f *= 2.0;
         per *= 2;
     }
-    return norm > 0.0 ? a / norm * 2.2 : 0.0;
+    if (norm > 0.0) gradB /= max(norm * 0.40, 1.0);
+    // horizontal sedimentary/metamorphic rock strata on steep cliffs & canyon walls
+    if (strataW > 0.01) {
+        float sf1 = 1.0 - smoothstep(0.06, 0.30, pxSize * 0.05);
+        float sf2 = 1.0 - smoothstep(0.06, 0.30, pxSize * 0.18);
+        float ph1 = hMeters * 0.14 + warpVal * 4.5;
+        float ph2 = hMeters * 0.46 + warpVal * 9.0;
+        float st = sin(ph1) * 0.65 * sf1 + sin(ph2) * 0.35 * sf2;
+        float dst = cos(ph1) * 0.55 * sf1 + cos(ph2) * 0.45 * sf2;
+        a += st * 0.20 * strataW * max(norm, 1.0);
+        strataG = dst * 0.46 * strataW;
+    }
+    ridgeAcc = ridgeNorm > 0.0 ? ridgeAcc / ridgeNorm : 0.0;
+    return norm > 0.0 ? a / norm * 2.55 : 0.0;
 }
 float fbm(vec3 p, int oct) {
     float a = 0.5, s = 0.0, norm = 0.0;
@@ -423,6 +497,18 @@ vec3 seaLight(vec3 body, vec3 Ng, vec3 Ns, float alpha, float foam, vec3 V, vec3
     return mix(c, vec3(0.80, 0.84, 0.88) * (NLg * sunL + amb + skyL * 0.6), foam);
 }
 
+float sampleElevation(vec3 n) {
+    vec2 uv = vec2(atan(n.y, n.x) / 6.28318531 + 0.5, acos(clamp(n.z, -1.0, 1.0)) / 3.14159265);
+    float h = textureLod(mapHeight, uv, 0.0).r;
+    if (detOn == 1 && detMaskH != 0) {
+        vec2 tc;
+        float w = detWeight(uv, detMaskH, tc);
+        if (w > 0.0) h = mix(h, textureLod(detHeight, tc / 4.0, 0.0).r, w);
+    }
+    return h;
+}
+float gElev = 0.0;
+
 vec3 surfaceColor(vec3 n, out float spec) {
     spec = 0.0;
     vec3 sp = n + vec3(seed);
@@ -437,9 +523,9 @@ vec3 surfaceColor(vec3 n, out float spec) {
             float w = detWeight(uv, detMaskC, tc);
             if (w > 0.0) c = mix(c, textureGrad(detColor, tc / 4.0, gx * vec2(4.0, 2.0), gy * vec2(4.0, 2.0)).rgb, w);
         }
+        gElev = hasRelief == 1 ? sampleElevation(n) : 0.0;
         if (kind == 1) { // Earth: the sea (sea level and blue) shines; procedural clouds on top
-            float h = textureLod(mapHeight, vec2(atan(n.y, n.x) / 6.28318531 + 0.5, acos(clamp(n.z, -1.0, 1.0)) / 3.14159265), 0.0).r;
-            float sea = (1.0 - smoothstep(0.5, 30.0, h)) * smoothstep(0.0, 0.06, c.b - c.r);
+            float sea = (1.0 - smoothstep(0.5, 24.0, gElev)) * smoothstep(0.0, 0.055, c.b - c.r);
             spec = 0.6 * sea;
             gSea = sea;
             float cl = fbmB(B.w, p3, K.w, 6);
@@ -563,16 +649,17 @@ void main() {
         finalColor = vec4(col * lit, clamp(d, 0.0, 1.0) * 0.9);
         return;
     }
+    vec3 rad = normalize(mat3(bodyRot) * n);
     vec3 Nw = normalize(mat3(bodyRot) * (hasRelief == 1 ? reliefNormal(n) : n));
-    float slope = 0.0;
+    float mapSlope = 1.0 - clamp(dot(Nw, rad), -1.0, 1.0);
+    float slope = mapSlope * 0.65;
     if (geoN == 1 && dot(vG, vG) > 0.5) {
         // near the ground: the surface of the mesh itself (map relief and the fine relief on it); far out
         // the map's normal (finer there than the mesh)
         vec3 g = normalize(vG);
-        vec3 rad = normalize(mat3(bodyRot) * n);
         float w = 1.0 - smoothstep(geoFar * 0.5, geoFar, length(vW));
-        Nw = normalize(mix(Nw, normalize(g + (Nw - rad) * 0.35), w));
-        slope = (1.0 - dot(g, rad)) * w;
+        Nw = normalize(mix(Nw, normalize(g + (Nw - rad) * 0.45), w));
+        slope = max(slope, (1.0 - clamp(dot(g, rad), -1.0, 1.0)) * w);
     }
     float ndl = dot(Nw, sunDir);
     if (kind == 3) { // star, emissive
@@ -598,31 +685,63 @@ void main() {
         float t2 = vnoise(n * 520.0 + vec3(3.0, seed, 1.0)) - 0.5;
         seaBody = albedo * (vec3(1.0) + t * vec3(-0.10, 0.16, 0.04) + t2 * vec3(-0.08, 0.10, 0.16)) * 0.9;
     }
-    if (slope > 0.0) {
-        // steep ground shows bare rock: less colour, a little darker (vegetation and dust stay on the flats)
-        float r = smoothstep(0.04, 0.22, slope);
+    float cliffMask = smoothstep(0.022, 0.16, slope) * (1.0 - wSea);
+    if (cliffMask > 0.001) {
+        // steep ground shows bare rock: stratified granite/slate on Earth, dusty basalt on Mars
         float gray = dot(albedo, vec3(0.3, 0.5, 0.2));
-        albedo = mix(albedo, vec3(gray) * vec3(1.02, 0.98, 0.94) * 0.88, r * 0.75);
+        vec3 rockCol = kind == 6 ? mix(albedo * 0.76, vec3(0.32, 0.18, 0.13), 0.50)
+                                 : vec3(gray) * vec3(1.03, 0.99, 0.95) * 0.84;
+        albedo = mix(albedo, rockCol, cliffMask * 0.78);
     }
     if (detailOct > 0 && kind != 2 && kind != 5 && wSea < 0.999) { // (open sea: its own surface below)
-        // fine detail and micro relief near the camera (vW: camera-relative metres)
+        // crisp biome-aware micro-detail and exact analytical micro-normals near the ground / low orbit
         vec3 pb = detailOfs + transpose(mat3(bodyRot)) * vW;
         vec3 dpx = dFdx(vW), dpy = dFdy(vW);
         float px = max(length(dpx), length(dpy));
-        float hg;
-        float dv = groundDetail(pb, px, detailOct, hg);
-        bool water = wSea > 0.5;
-        albedo *= 1.0 + dv * 0.42 * (1.0 - wSea);
-        if (!water) {
-            // bump from the screen-space gradient of the relief height (surface-gradient method)
-            float hx = dFdx(hg), hy = dFdy(hg);
-            vec3 r1 = cross(dpy, Nw), r2 = cross(Nw, dpx);
-            float det = dot(dpx, r1);
-            if (abs(det) > 1e-12) {
-                vec3 grad = sign(det) * (hx * r1 + hy * r2);
-                Nw = normalize(abs(det) * Nw - grad);
-                ndl = dot(Nw, sunDir);
-            }
+        float lum = dot(albedo, vec3(0.299, 0.587, 0.114));
+        float rockiness = 0.65, strataW = 0.0, craterW = 0.0;
+        float snowMask = 0.0, vegMask = 0.0, aridMask = 0.0;
+        if (kind == 1) {
+            snowMask = smoothstep(0.68, 0.84, lum) * smoothstep(0.18, 0.04, abs(albedo.r - albedo.b));
+            float hiSnow = smoothstep(3200.0, 4800.0, gElev + abs(n.z) * 2600.0) * (1.0 - smoothstep(0.08, 0.22, slope));
+            snowMask = max(snowMask, hiSnow * 0.72);
+            vegMask = smoothstep(0.005, 0.06, albedo.g - max(albedo.r * 0.96, albedo.b * 0.92)) * (1.0 - cliffMask) * (1.0 - snowMask);
+            aridMask = smoothstep(0.05, 0.18, albedo.r - albedo.b) * (1.0 - vegMask) * (1.0 - snowMask);
+            rockiness = clamp(0.24 + cliffMask * 0.72 + aridMask * 0.22 - snowMask * 0.18, 0.14, 0.95);
+            strataW = cliffMask * 0.85;
+        } else if (kind == 6) {
+            rockiness = clamp(0.58 + cliffMask * 0.38, 0.50, 0.96);
+            strataW = clamp(cliffMask * 1.05 + 0.12, 0.0, 1.0);
+            craterW = 0.35 * (1.0 - cliffMask * 0.6);
+        } else if (kind == 4) {
+            rockiness = 0.45 + cliffMask * 0.40;
+            strataW = cliffMask * 0.30;
+        } else {
+            rockiness = 0.74 + cliffMask * 0.22;
+            craterW = 0.75 * (1.0 - cliffMask * 0.5);
+        }
+        vec3 gradB;
+        float ridgeV, strataG;
+        float dv = groundDetail(pb, gElev, px, detailOct, rockiness, strataW, craterW, gradB, ridgeV, strataG);
+        float landW = 1.0 - wSea;
+        if (kind == 1) {
+            // biome-tuned albedo texture: lush canopy grain, warm sand contrast, crisp alpine snow & dark rock crevices
+            vec3 tint = vec3(1.0) + dv * mix(vec3(0.42), vec3(0.36, 0.48, 0.30), vegMask);
+            tint = mix(tint, vec3(1.0) + dv * vec3(0.46, 0.40, 0.32), aridMask);
+            tint = mix(tint, vec3(1.0) + dv * vec3(0.20, 0.22, 0.26), snowMask);
+            albedo *= mix(vec3(1.0), clamp(tint, 0.45, 1.55), landW);
+            albedo = mix(albedo, vec3(0.86, 0.90, 0.95), snowMask * clamp(0.35 + ridgeV * 1.4, 0.0, 0.75) * landW);
+        } else {
+            albedo *= 1.0 + clamp(dv * 0.50, -0.45, 0.50) * landW;
+        }
+        if (wSea <= 0.5) {
+            // project analytical gradient onto the tangent plane and perturb world normal directly (razor-sharp)
+            gradB -= n * dot(gradB, n);
+            vec3 gradW = mat3(bodyRot) * gradB;
+            vec3 strataDir = rad - Nw * dot(rad, Nw);
+            float bumpW = mix(1.0, 0.55, snowMask) * landW;
+            Nw = normalize(Nw - gradW * bumpW + strataDir * (strataG * landW));
+            ndl = dot(Nw, sunDir);
         }
     }
 #ifdef PBR
@@ -664,6 +783,15 @@ void main() {
     }
 #endif
     float diff = clamp((ndl + 0.03) / 1.03, 0.0, 1.0) * vis;
+    if (kind == 0 || kind == 6) {
+        // dusty regolith rough-surface diffuse (Oren-Nayar approximation): crisp crater rims & raking-sun relief
+        float nv = max(dot(Nw, V), 0.05);
+        float nl = max(ndl, 0.0);
+        float sdot = dot(sunDir, V) - nl * nv;
+        float t = sdot > 0.0 ? sdot / max(nl, nv) : 0.0;
+        float on = nl * (0.72 + 0.34 * t);
+        diff = mix(diff, clamp(on, 0.0, 1.25) * vis, kind == 0 ? 0.80 : 0.45);
+    }
     vec3 R = reflect(-sunDir, Nw);
     float s = kind == 1 ? 0.0 : pow(max(dot(R, V), 0.0), 40.0) * spec * diff; // (Earth's sea: below)
     vec3 c = albedo * (diff * lightScale + 0.03) + vec3(1.0, 0.95, 0.85) * s * 0.5 * lightScale;
@@ -1618,10 +1746,10 @@ constexpr float BELL_THROAT = 0.28f;
 int CAP_RINGS = 80, CAP_SEGS = 120;
 int g_terrainQ = 2, g_capBuiltQ = -1;
 float g_detRange = 1.0f; // detail range (settings slider)
-const int CAP_Q_RINGS[4] = {60, 80, 110, 150}, CAP_Q_SEGS[4] = {96, 128, 180, 270};
-const double CAP_Q_MINWL[4] = {12.0, 5.0, 2.0, 1.0};    // the finest relief drawn [m]
-const double CAP_Q_LODK[4] = {0.14, 0.09, 0.06, 0.04};   // relief smaller than this fraction of the distance is left out
-const int CAP_Q_DOCT[4] = {3, 5, 8, 10};                 // shader detail octaves at the most
+const int CAP_Q_RINGS[4] = {64, 90, 128, 176}, CAP_Q_SEGS[4] = {96, 136, 200, 288};
+const double CAP_Q_MINWL[4] = {10.0, 4.0, 1.5, 1.0};    // the finest relief drawn [m]
+const double CAP_Q_LODK[4] = {0.12, 0.075, 0.048, 0.032}; // relief smaller than this fraction of the distance is left out
+const int CAP_Q_DOCT[4] = {8, 11, 14, 16};               // shader detail octaves at the most (4096 m .. 0.125 m)
 std::vector<float> capPos, capNrm, capTan;
 struct CapCache {
     bool valid = false, relief = false;
@@ -2450,6 +2578,7 @@ const terrain::Detail* serviceDetail(int body, int& maskC, int& maskH) {
             UnloadImage(im);
             GenTextureMipmaps(&detTex.color);
             SetTextureFilter(detTex.color, TEXTURE_FILTER_TRILINEAR);
+            SetTextureFilter(detTex.color, TEXTURE_FILTER_ANISOTROPIC_8X);
             SetTextureWrap(detTex.color, TEXTURE_WRAP_REPEAT);
         }
         if (d->htw > 0) {
@@ -2519,6 +2648,7 @@ bool bindMap(int body, const Body& b, bool displace, bool generate) {
                 UnloadImage(ci);
                 GenTextureMipmaps(&t.color);
                 SetTextureFilter(t.color, TEXTURE_FILTER_TRILINEAR);
+                SetTextureFilter(t.color, TEXTURE_FILTER_ANISOTROPIC_8X);
                 SetTextureWrap(t.color, TEXTURE_WRAP_REPEAT);
             }
         }
@@ -3373,10 +3503,11 @@ void drawBodyCap(const Universe& U, int body, const Vec3d& camRel, const Mat3d& 
     if (g_pbr && b.atmTop > 0) setAtm(planetShader, PL, b, camRel, &planetMat);
     setV3(planetShader, PL.fogColor, fogColor);
     setF(planetShader, PL.fogK, fogK);
-    // ground detail below a few km (fewer octaves when the adaptive detail lowers the planet octaves)
-    int dOct = alt < 30000 * g_detRange ? std::min(std::clamp(g_maxPlanetOctaves - 6, 2, 10), CAP_Q_DOCT[g_terrainQ]) : 0;
+    // ground detail from low orbit down to 0.125 m on the ground (fewer octaves when adaptive detail lowers octaves)
+    double detAltMax = std::max(180000.0, 0.04 * R) * g_detRange;
+    int dOct = alt < detAltMax ? std::min(std::clamp(g_maxPlanetOctaves, 6, 16), CAP_Q_DOCT[g_terrainQ]) : 0;
     setI(planetShader, PL.geoN, 1);
-    setF(planetShader, PL.geoFar, (float)(std::max(2000.0, 40.0 * alt) * g_detRange));
+    setF(planetShader, PL.geoFar, (float)(std::max(3500.0, 55.0 * alt) * g_detRange));
     setI(planetShader, PL.detailOct, dOct);
     if (dOct > 0) {
         Vec3d cb = RT * camRel; // body-fixed camera position
