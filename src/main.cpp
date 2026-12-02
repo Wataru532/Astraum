@@ -309,10 +309,12 @@ int main(int argc, char** argv) {
             app.closeAsk = true;
         }
         frame++;
+        if (app.screen == Screen::Factory || app.screen == Screen::CAD) app.lastWorkshop = app.screen;
         if (app.screen != lastScreen) {
-            // leaving the factory: keep its design; home screen / factory / leaving a flight: save the map
+            // leaving the factory: keep its design; main menu / factory / CAD / leaving a flight: save the map
             if (lastScreen == Screen::Factory) persistDesign(app, true);
-            if ((lastScreen == Screen::Flight || app.screen == Screen::Menu || app.screen == Screen::Factory) && mapDirty(app) && !tut::active())
+            if ((lastScreen == Screen::Flight || app.screen == Screen::Menu || app.screen == Screen::Factory || app.screen == Screen::CAD) &&
+                mapDirty(app) && !tut::active())
                 saveMap(app, false);
         }
         serviceSaves(app);
@@ -369,6 +371,14 @@ int main(int argc, char** argv) {
         keys::newFrame();
         if (keys::pressed(keys::A::DebugScreen)) app.debugOpen = !app.debugOpen;
         if (keys::pressed(keys::A::Fullscreen)) setFullscreen(app, !app.fullscreen);
+        if (keys::pressed(keys::A::OpenSettings) && !app.closeAsk) {
+            app.settingsOpen = !app.settingsOpen;
+            if (!app.settingsOpen) {
+                app.keysOpen = false;
+                app.creditsOpen = false;
+                savePrefs(app);
+            }
+        }
         bool wantShot = keys::pressed(keys::A::Screenshot);
         dbg::frame(GetFrameTime());
         sfx::update(GetFrameTime()); // the music

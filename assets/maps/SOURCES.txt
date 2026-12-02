@@ -47,6 +47,9 @@ charon_color.jpg     Charon New Horizons LORRI / MVIC global mosaic, 300 m (July
 ceres_color.jpg      Ceres Dawn FC global mosaic (DLR), 20 px/deg (October 2015)
 phobos_color.jpg     Phobos Mars Express SRC global mosaic, 16 px/deg
 jupiter_color.jpg    Cassini's best maps of Jupiter, cylindrical map (December 2000), PIA07782
+saturn_color.jpg     Original procedural synthesis (tools/make_saturn_map.py, 4096 x 2048) scientifically
+                     modelled on public-domain NASA/JPL-Caltech/SSI Cassini natural-colour observations
+                     (no third-party copyrighted texture pixels used)
 
-No colour map: Venus and Titan (their clouds and haze are what is seen), Saturn, Uranus and Neptune (no spacecraft
+No colour map: Venus and Titan (their clouds and haze are what is seen), Uranus and Neptune (no spacecraft
 map of the whole planet in the public domain), Deimos and Titania (no global mosaic); these stay procedural.

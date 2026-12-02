@@ -55,6 +55,16 @@ const Info INFO[N] = {
     {"quicksave",      "Quicksave",             Flight, {K(KEY_F5), NONE}},
     {"quickload",      "Quickload",             Flight, {K(KEY_F9), NONE}},
     {"toggle_hud",     "Show / hide HUD",       Flight, {K(KEY_F1), NONE}},
+    {"main_menu",      "Main menu",             Flight, {K(KEY_M, Alt), NONE}},
+    {"return_factory", "Return to factory",     Flight, {K(KEY_F, Alt), NONE}},
+    {"vessels",        "Vessels",               Flight, {K(KEY_V, Alt), NONE}},
+    {"surface_bases",  "Surface bases",         Flight, {K(KEY_B, Alt), NONE}},
+    {"achievements",   "Achievements",          Flight, {K(KEY_A, Alt), NONE}},
+    {"toggle_labels",  "Toggle labels",         Flight, {K(KEY_L, Alt), NONE}},
+    {"toggle_toolbar", "Show / hide menu bar",  Flight, {K(KEY_LEFT_BRACKET), NONE}},
+    {"controls_help",  "Controls",              Flight, {K(KEY_F8), NONE}},
+    {"revert_launch",  "Revert to launch",      Flight, {K(KEY_R, Alt), NONE}},
+    {"pause_menu",     "Pause menu",            Flight, {K(KEY_PAUSE), NONE}},
     {"undo",           "Undo",                  Editor, {K(KEY_Z, Ctrl), M(MOUSE_BUTTON_SIDE)}},
     {"redo",           "Redo",                  Editor, {K(KEY_Z, Ctrl | Shift), M(MOUSE_BUTTON_EXTRA)}},
     {"delete",         "Delete selection",      Editor, {K(KEY_DELETE), K(KEY_BACKSPACE)}},
@@ -68,6 +78,7 @@ const Info INFO[N] = {
     {"debug",          "Debug screen",          Global, {K(KEY_F3), NONE}},
     {"fit_view",       "Fit view",              Global, {K(KEY_F6), NONE}},
     {"fullscreen",     "Full screen",           Global, {K(KEY_F11), NONE}},
+    {"open_settings",  "Settings",              Global, {K(KEY_F10), NONE}},
 };
 // clang-format on
 
@@ -220,6 +231,7 @@ bool down(A a) {
         const Binding& b = g_bind[ai][s];
         if (b.code == 0 || blockedNow(b.code)) continue;
         bool hit = isMouse(b.code) ? IsMouseButtonDown(b.code - MOUSE_BASE) : IsKeyDown(b.code);
+        if (b.mods == 0 && (heldMods() & Alt)) continue; // Alt+letter menu shortcuts do not nudge flight axes
         if (hit && (heldMods() & b.mods) == b.mods) return true; // holds tolerate extra modifiers
     }
     return false;

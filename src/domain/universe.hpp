@@ -68,3 +68,5 @@ struct Universe {
 };
 
 double surfaceGravity(const Body& b);
+// Deterministic non-spherical radial multiplier (~0.58..1.38) for irregular / bilobed comet nuclei (1.0 for non-comets)
+double cometShapeScale(const Body& b, const Vec3d& dirBodyFixed);

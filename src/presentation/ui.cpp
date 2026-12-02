@@ -1353,6 +1353,14 @@ void icon(Icon ic, Rectangle r, Color c) {
         DrawCircleV({x + 0.50f * w, y + 0.56f * h}, 0.06f * w, c);
         break;
     }
+    case Icon::ChevronLeft:
+        L(0.66f, 0.20f, 0.34f, 0.50f);
+        L(0.34f, 0.50f, 0.66f, 0.80f);
+        break;
+    case Icon::ChevronRight:
+        L(0.34f, 0.20f, 0.66f, 0.50f);
+        L(0.66f, 0.50f, 0.34f, 0.80f);
+        break;
     case Icon::Cube: {
         Vector2 a{x + 0.5f * w, y + 0.08f * h}, b{x + 0.9f * w, y + 0.28f * h}, cc{x + 0.5f * w, y + 0.48f * h}, d{x + 0.1f * w, y + 0.28f * h};
         Vector2 b2{x + 0.9f * w, y + 0.72f * h}, c2{x + 0.5f * w, y + 0.92f * h}, d2{x + 0.1f * w, y + 0.72f * h};

@@ -12,6 +12,7 @@ enum class Screen { Menu, Factory, Flight, CAD };
 
 struct App {
     Screen screen = Screen::Menu;
+    Screen lastWorkshop = Screen::Factory; // most recent workshop (Factory or CAD) for "Return to factory"
     World world;
     bool gameStarted = false;
     Design design;          // design currently in the factory

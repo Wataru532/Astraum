@@ -169,6 +169,8 @@ void PartCatalog::init() {
     // ---------------- Engines ----------------
     defs.push_back(engine("eng_kb845", "Kerolox Booster KB-845", Prop::Kerolox, 914, 282, 311, 470, 5, 0.92, 2.6, 0.40,
                           "Workhorse sea-level gas-generator engine. Cluster it under boosters."));
+    defs.push_back(engine("eng_kh7770", "Kerolox Heavy KH-7770", Prop::Kerolox, 7770, 265, 304, 8400, 6, 3.7, 5.6, 0.60,
+                          "Super-heavy sea-level gas-generator engine (Saturn V F-1 class). Massive single-bell thrust for first stages."));
     defs.push_back(engine("eng_kv981", "Kerolox Vacuum KV-981", Prop::Kerolox, 981, 100, 348, 490, 3, 3.0, 4.2, 0.40,
                           "Large-expansion upper-stage engine. Useless at sea level."));
     defs.push_back(engine("eng_hm2279", "Hydrolox Main HM-2279", Prop::Hydrolox, 2279, 366, 452, 3527, 10.5, 2.4, 4.3, 0.67,
@@ -177,6 +179,8 @@ void PartCatalog::init() {
                           "Efficient expander-cycle upper stage engine."));
     defs.push_back(engine("eng_mh2600", "Methalox Booster MH-2600", Prop::Methalox, 2560, 327, 350, 1600, 15, 1.3, 3.1, 0.40,
                           "Full-flow staged combustion. High thrust-to-weight."));
+    defs.push_back(engine("eng_mh8500", "Methalox Heavy MH-8500", Prop::Methalox, 8500, 330, 356, 5200, 8, 3.2, 5.1, 0.35,
+                          "Super-heavy full-flow staged-combustion methalox engine. Enormous sea-level thrust with deep throttling."));
     defs.push_back(engine("eng_mv2700", "Methalox Vacuum MV-2700", Prop::Methalox, 2700, 120, 380, 2000, 2, 2.3, 4.0, 0.40,
                           "Vacuum-optimised methalox engine."));
     defs.push_back(engine("eng_ho27", "Hypergolic Orbital HO-27", Prop::Hypergolic, 27, 150, 316, 118, 6, 1.0, 1.9, 0.5,

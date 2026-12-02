@@ -466,3 +466,52 @@ int Universe::hostStar(int i) const {
 std::string Universe::fullTitle(int i) const { return bodies[i].name + "  (" + bodies[i].system + ")"; }
 
 double surfaceGravity(const Body& b) { return b.GM / (b.radius * b.radius); }
+
+double cometShapeScale(const Body& b, const Vec3d& dirBodyFixed) {
+    if (!b.comet) return 1.0;
+    double l = len(dirBodyFixed);
+    if (l < 1e-12) return 1.0;
+    Vec3d u = dirBodyFixed / l;
+    // Rotate sample frame deterministically by seed so each comet has a unique principal axis orientation
+    double s = b.seed;
+    double ca = std::cos(s * 1.73), sa = std::sin(s * 1.73);
+    double cb = std::cos(s * 0.91), sb = std::sin(s * 0.91);
+    Vec3d p{u.x * ca - u.y * sa, u.x * sa + u.y * ca, u.z};
+    p = {p.x * cb - p.z * sb, p.y, p.x * sb + p.z * cb};
+
+    bool bilobed = (b.name == "Churyumov-Gerasimenko" || b.name == "Halley's Comet" || b.name == "Swift-Tuttle");
+    bool duck67P = (b.name == "Churyumov-Gerasimenko");
+
+    // Triaxial elongation (comets are noticeably elongated along their major axis)
+    double ax = duck67P ? 1.30 : (bilobed ? 1.36 : 1.24 + 0.08 * std::sin(s * 2.3));
+    double ay = duck67P ? 0.88 : (bilobed ? 0.82 : 0.90 + 0.06 * std::cos(s * 3.1));
+    double az = duck67P ? 0.80 : (bilobed ? 0.76 : 0.82 + 0.05 * std::sin(s * 4.7));
+    double r = 1.0 / std::sqrt((p.x / ax) * (p.x / ax) + (p.y / ay) * (p.y / ay) + (p.z / az) * (p.z / az));
+
+    if (bilobed) {
+        // Contact-binary bilobed waist pinch + asymmetric large/small lobes (Rosetta 67P / Giotto Halley)
+        double neckX = duck67P ? 0.12 : 0.04;
+        double neckW = duck67P ? 0.27 : 0.32;
+        double pinchDepth = duck67P ? 0.34 : 0.24;
+        double dx = (p.x - neckX) / neckW;
+        double neck = std::exp(-dx * dx);
+        double headShift = std::exp(-std::pow((p.x - 0.62) / 0.42, 2.0)) * (0.14 * p.y + 0.10 * p.z);
+        double bodyBulge = std::exp(-std::pow((p.x + 0.58) / 0.46, 2.0)) * (0.10 - 0.08 * p.z * p.z);
+        r *= (1.0 - pinchDepth * neck);
+        r += headShift + bodyBulge;
+    } else {
+        // Irregular asymmetric potato / lumpy peanut profile
+        r += 0.11 * std::sin(p.x * 2.6 + s) * std::cos(p.y * 2.1 - s * 0.7);
+        r -= 0.09 * std::exp(-std::pow((p.x - 0.08) / 0.35, 2.0));
+    }
+
+    // Craggy multi-scale facets, ridges and shallow sublimation pits
+    double crag = 0.065 * std::sin(p.x * 4.1 + s * 1.1) * std::cos(p.y * 3.7 + p.z * 2.9)
+                + 0.042 * std::cos(p.y * 6.3 - p.z * 5.2 + s * 2.7)
+                + 0.024 * std::sin(p.z * 9.4 + p.x * 8.1 - s * 1.9);
+    Vec3d pitDir = norm(Vec3d{std::cos(s * 2.1), std::sin(s * 3.4), 0.35 * std::cos(s * 1.3)});
+    double pitAng = std::acos(clampd(dot(p, pitDir), -1.0, 1.0));
+    double pit = pitAng < 0.55 ? -0.09 * std::pow(1.0 - pitAng / 0.55, 2.0) : 0.0;
+
+    return clampd(r + crag + pit, 0.56, 1.40);
+}

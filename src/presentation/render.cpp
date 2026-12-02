@@ -1564,6 +1564,7 @@ int shipLight, shipLightI, shipAmbient, shipEmissive, shipCamPos, plumeCamPos, n
 Material planetMat, shipMat, plumeMat, starMat;
 Mesh sphereMesh, sphereLo, cubeMesh, capMesh, starMesh, plumeMesh, wedgeMesh, wakeMesh, sheathMesh;
 std::map<int, Mesh> ringCache;
+std::map<int, Mesh> cometMeshCache;
 Shader mwShader{};
 int mwLodLoc = -1, mwRowLoc[3] = {-1, -1, -1};
 // the Milky Way: each pixel turns its direction (the sphere's own coordinates: the ecliptic frame) into RA / Dec and
@@ -1729,6 +1730,57 @@ Mesh genSphere(int rings, int segs) {
             ix[0] = a; ix[1] = b; ix[2] = b + 1; ix[3] = a; ix[4] = b + 1; ix[5] = a + 1;
             t += 2;
         }
+    UploadMesh(&m, false);
+    return m;
+}
+
+// Irregular, craggy / bilobed 3D nucleus mesh for comets (matching terrain::cometShapeScale)
+Mesh genCometMesh(const Body& b, int rings = 64, int segs = 96) {
+    int vcount = (rings + 1) * (segs + 1);
+    Mesh m = allocMesh(vcount, rings * segs * 2);
+    std::vector<Vec3d> pos(vcount), nrm(vcount, Vec3d{});
+    for (int r = 0; r <= rings; r++) {
+        double th = PI * r / rings;
+        double st = std::sin(th), ct = std::cos(th);
+        for (int s = 0; s <= segs; s++) {
+            double ph = TAU * (s == segs ? 0 : s) / segs; // exact seam match at s == segs
+            int v = r * (segs + 1) + s;
+            Vec3d d{st * std::cos(ph), st * std::sin(ph), ct};
+            pos[v] = d * cometShapeScale(b, d);
+            m.vertices[v * 3 + 0] = (float)pos[v].x;
+            m.vertices[v * 3 + 1] = (float)pos[v].y;
+            m.vertices[v * 3 + 2] = (float)pos[v].z;
+            m.texcoords[v * 2 + 0] = (float)s / segs;
+            m.texcoords[v * 2 + 1] = (float)r / rings;
+        }
+    }
+    int t = 0;
+    for (int r = 0; r < rings; r++)
+        for (int s = 0; s < segs; s++) {
+            int a = r * (segs + 1) + s, b0 = a + segs + 1;
+            int c0 = b0 + 1, d0 = a + 1;
+            unsigned short* ix = m.indices + t * 3;
+            ix[0] = (unsigned short)a; ix[1] = (unsigned short)b0; ix[2] = (unsigned short)c0;
+            ix[3] = (unsigned short)a; ix[4] = (unsigned short)c0; ix[5] = (unsigned short)d0;
+            t += 2;
+            Vec3d n1 = cross(pos[b0] - pos[a], pos[c0] - pos[a]);
+            Vec3d n2 = cross(pos[c0] - pos[a], pos[d0] - pos[a]);
+            nrm[a] += n1 + n2;
+            nrm[b0] += n1;
+            nrm[c0] += n1 + n2;
+            nrm[d0] += n2;
+        }
+    for (int r = 0; r <= rings; r++) {
+        int i0 = r * (segs + 1), i1 = i0 + segs;
+        Vec3d w = nrm[i0] + nrm[i1];
+        nrm[i0] = nrm[i1] = w;
+    }
+    for (int v = 0; v < vcount; v++) {
+        Vec3d nn = len(nrm[v]) > 1e-12 ? norm(nrm[v]) : norm(pos[v]);
+        m.normals[v * 3 + 0] = (float)nn.x;
+        m.normals[v * 3 + 1] = (float)nn.y;
+        m.normals[v * 3 + 2] = (float)nn.z;
+    }
     UploadMesh(&m, false);
     return m;
 }
@@ -2769,6 +2821,8 @@ struct CraftPbrMat {
 };
 CraftPbrMat g_craftMat[11]{};
 CraftPbrMat g_craftSilverFoil{};
+CraftPbrMat g_craftHeavyKerolox{}, g_craftHeavyMethalox{};
+int g_nozzleVariant = 0; // 0: standard nozzle, 1: heavy kerolox (F-1 class), 2: heavy methalox
 bool g_craftTexOn = false, g_craftTexLoaded = false;
 int g_craftTexQ = -1;
 size_t g_craftTexBytes = 0;
@@ -2781,6 +2835,8 @@ void unloadCraftTextures() {
     };
     for (auto& m : g_craftMat) drop(m);
     drop(g_craftSilverFoil);
+    drop(g_craftHeavyKerolox);
+    drop(g_craftHeavyMethalox);
     g_craftTexLoaded = false;
     g_craftTexQ = -1;
     g_craftTexBytes = 0;
@@ -2844,6 +2900,19 @@ bool ensureCraftTextures(int quality) {
     g_craftSilverFoil.triplanar = 1;
     g_craftSilverFoil.ok = (g_craftSilverFoil.alb.id && g_craftSilverFoil.nrm.id && g_craftSilverFoil.orm.id);
     allOk &= g_craftSilverFoil.ok;
+    auto loadVariant = [&](CraftPbrMat& m, int baseId, float metres, float tint, float normS) {
+        m.alb = loadCraftResTex(baseId + 0, targetRes, bytes);
+        m.nrm = loadCraftResTex(baseId + 1, targetRes, bytes);
+        m.orm = loadCraftResTex(baseId + 2, targetRes, bytes);
+        m.metres = metres;
+        m.tintMix = tint;
+        m.normScale = normS;
+        m.triplanar = 0;
+        m.ok = (m.alb.id && m.nrm.id && m.orm.id);
+        allOk &= m.ok;
+    };
+    loadVariant(g_craftHeavyKerolox, 537, 3.6f, 0.06f, 0.44f);
+    loadVariant(g_craftHeavyMethalox, 540, 3.2f, 0.06f, 0.40f);
     if (!allOk) {
         unloadCraftTextures();
         return false;
@@ -3043,6 +3112,8 @@ void shutdown() {
     halfCache.clear();
     for (auto& kv : ringCache) UnloadMesh(kv.second);
     ringCache.clear();
+    for (auto& kv : cometMeshCache) UnloadMesh(kv.second);
+    cometMeshCache.clear();
     for (auto& kv : g_transLut)
         if (kv.second.id) UnloadTexture(kv.second);
     g_transLut.clear();
@@ -3148,10 +3219,15 @@ void drawBodySphere(const Universe& U, int body, const Vec3d& center, double rad
     int kind = (int)b.surf;
     setPlanetUniforms(b, rot, sunDir, kind, octaves, lightScale);
     if (surface) {
-        const Mesh& mesh = radiusUnits < 0.5 ? sphereLo : sphereMesh;
+        const Mesh* meshPtr = radiusUnits < 0.5 ? &sphereLo : &sphereMesh;
+        if (b.comet) {
+            auto it = cometMeshCache.find(body);
+            if (it == cometMeshCache.end()) it = cometMeshCache.emplace(body, genCometMesh(b)).first;
+            meshPtr = &it->second;
+        }
         bool baked = bindBaked(body, b);
         bool mapped = bindMap(body, b, true, false); // (the relief of a far body is not generated for this)
-        DrawMesh(mesh, planetMat, toMatrix(rot, center, radiusUnits, radiusUnits, radiusUnits));
+        DrawMesh(*meshPtr, planetMat, toMatrix(rot, center, radiusUnits, radiusUnits, radiusUnits));
         if (mapped) unbindMap();
         if (baked) unbindBaked();
     }
@@ -3375,7 +3451,10 @@ void piece(const DrawCtx& c, const Mesh& m, const Matrix& local, Color col, floa
     bool useCraft = g_craftTexOn && g_craftTexLoaded && g_fin >= 0 && g_fin <= 10 && g_craftMat[g_fin].ok;
     if (useCraft) {
         bool silverFoil = (g_fin == FIN_FOIL && g_craftSilverFoil.ok && col.r > 175 && col.g > 175 && col.b > 175);
-        const CraftPbrMat& cm = silverFoil ? g_craftSilverFoil : g_craftMat[g_fin];
+        const CraftPbrMat& cm = silverFoil ? g_craftSilverFoil
+            : (g_fin == FIN_NOZZLE && g_nozzleVariant == 1 && g_craftHeavyKerolox.ok) ? g_craftHeavyKerolox
+            : (g_fin == FIN_NOZZLE && g_nozzleVariant == 2 && g_craftHeavyMethalox.ok) ? g_craftHeavyMethalox
+            : g_craftMat[g_fin];
         Texture2D prevD = shipMat.maps[MATERIAL_MAP_DIFFUSE].texture;
         Texture2D prevN = shipMat.maps[MATERIAL_MAP_NORMAL].texture;
         Texture2D prevR = shipMat.maps[MATERIAL_MAP_ROUGHNESS].texture;
@@ -3412,13 +3491,17 @@ void cyl(const DrawCtx& c, double z0, double h, double rb, double rt, Color col,
 
 // contoured, hollow nozzle: exit (radius exitR) at z0, throat at z0 + L, placed by M. The inside is
 // sooty; when firing the wall glows and the throat shows the combustion light
-void bellNozzle(const DrawCtx& c, const Matrix& M, double z0, double L, double exitR, Color col, double ox, double oy, float em, float glow, int finOuter) {
+void bellNozzle(const DrawCtx& c, const Matrix& M, double z0, double L, double exitR, Color col, double ox, double oy, float em, float glow,
+                int finOuter, int nozzleVariant = 0) {
     Matrix m = MatrixMultiply(toMatrix(Mat3d{}, {ox, oy, z0}, exitR, exitR, L), M);
     {
         FinScope f(finOuter);
+        int prevVar = g_nozzleVariant;
+        g_nozzleVariant = nozzleVariant;
         g_uv = {(float)(TAU * exitR), (float)L};
         g_scale = {(float)exitR, (float)exitR, (float)L};
         piece(c, bellOuter, m, col, em + glow * 0.5f);
+        g_nozzleVariant = prevVar;
     }
     {
         FinScope f(FIN_METAL);
@@ -3429,6 +3512,99 @@ void bellNozzle(const DrawCtx& c, const Matrix& M, double z0, double L, double e
     double tr = exitR * BELL_THROAT * 0.97;
     Matrix tm = MatrixMultiply(toMatrix(Mat3d{}, {ox, oy, z0 + L * 0.995}, tr, tr, std::max(L * 0.004, 1e-3)), M);
     piece(c, frustum(1, 1), tm, glow > 0 ? Color{255, 214, 160, col.a} : Color{28, 26, 25, col.a}, glow > 0 ? 1.2f + glow : em);
+}
+
+int heavyNozzleVariant(const PartDef& def) {
+    if (def.id == "eng_kh7770") return 1;
+    if (def.id == "eng_mh8500") return 2;
+    return 0;
+}
+
+// Bespoke heavy-lift engine exterior hardware (F-1 turbine exhaust manifold / downcomers for KH-7770,
+// twin full-flow staged-combustion preburner turbopumps & stiffener hoops for MH-8500).
+void drawHeavyEngineHardware(const DrawCtx& c, const Matrix& M, double zTop, double bz, double bellL, double bellR, double throatR,
+                             double chamberL, double ox, double oy, unsigned char alpha, float em, int variant) {
+    if (variant <= 0) return;
+    FinScope mf(FIN_METAL);
+    auto mCyl = [&](double z0, double h, double rb, double rt, Color pc, double px, double py) {
+        double mx = std::max(rb, rt);
+        g_uv = {(float)(TAU * mx), (float)h};
+        g_scale = {(float)mx, (float)mx, (float)h};
+        piece(c, frustum(rb, rt), MatrixMultiply(frustumM(z0, h, rb, rt, px, py), M), pc, em);
+    };
+    auto mPipe = [&](Vec3d a, Vec3d b, double rad, Color pc) {
+        Vec3d d = b - a;
+        double l = len(d);
+        if (l < 1e-4) return;
+        Vec3d z = d / l, x = anyPerp(z), y = cross(z, x);
+        g_uv = {(float)(TAU * rad), (float)l};
+        g_scale = {(float)rad, (float)rad, (float)l};
+        piece(c, frustum(1, 1), MatrixMultiply(toMatrix(Mat3d::fromCols(x, y, z), a, rad, rad, l), M), pc, em);
+    };
+    double zThroat = bz + bellL * 0.76;
+    if (variant == 1) {
+        // Saturn V F-1 class: massive turbine-exhaust manifold torus around mid-bell, gas generator & exhaust elbow,
+        // LOX/RP-1 turbopump volute, heavy circumferential stiffening bands and twin gimbal actuators.
+        Color alloy{168, 165, 160, alpha}, darkAlloy{86, 84, 82, alpha}, warmMetal{140, 128, 114, alpha};
+        // Mid-bell turbine-exhaust manifold ring (characteristic F-1 collar separating upper tubes & lower extension)
+        double zMan = bz + bellL * 0.42;
+        double rMan = bellR * 0.77;
+        mCyl(zMan - bellR * 0.10, bellR * 0.20, rMan * 1.07, rMan * 1.05, darkAlloy, ox, oy);
+        mCyl(zMan + bellR * 0.08, bellR * 0.045, rMan * 1.11, rMan * 1.11, alloy, ox, oy);
+        mCyl(zMan - bellR * 0.13, bellR * 0.045, rMan * 1.10, rMan * 1.10, alloy, ox, oy);
+        // Upper and lower bell structural hat-bands
+        mCyl(bz + bellL * 0.16, bellR * 0.055, bellR * 0.96, bellR * 0.94, alloy, ox, oy);
+        mCyl(bz + bellL * 0.61, bellR * 0.055, bellR * 0.62, bellR * 0.60, alloy, ox, oy);
+        // Heavy turbopump assembly + gas generator + exhaust elbow duct curving into mid-bell manifold
+        double tpAng = 0.42;
+        Vec3d tpPos{ox + std::cos(tpAng) * bellR * 0.64, oy + std::sin(tpAng) * bellR * 0.64, zTop - chamberL * 0.55};
+        mCyl(tpPos.z - bellR * 0.22, bellR * 0.44, bellR * 0.22, bellR * 0.20, alloy, tpPos.x, tpPos.y);
+        mCyl(tpPos.z + bellR * 0.18, bellR * 0.12, bellR * 0.25, bellR * 0.25, darkAlloy, tpPos.x, tpPos.y);
+        Vec3d midElbow{ox + std::cos(tpAng + 0.18) * rMan * 1.12, oy + std::sin(tpAng + 0.18) * rMan * 1.12, zMan + bellR * 0.22};
+        Vec3d manIn{ox + std::cos(tpAng + 0.32) * rMan * 1.06, oy + std::sin(tpAng + 0.32) * rMan * 1.06, zMan};
+        mPipe(tpPos, midElbow, bellR * 0.125, warmMetal);
+        mPipe(midElbow, manIn, bellR * 0.135, warmMetal);
+        // Twin propellant high-pressure feed ducts & hydraulic gimbal actuators
+        for (int s = 0; s < 2; s++) {
+            double ang = tpAng + PI * (0.55 + s * 0.90);
+            Vec3d pTop{ox + std::cos(ang) * bellR * 0.52, oy + std::sin(ang) * bellR * 0.52, zTop};
+            Vec3d pMid{ox + std::cos(ang) * bellR * 0.64, oy + std::sin(ang) * bellR * 0.64, zThroat + bellL * 0.04};
+            Vec3d pCh{ox + std::cos(ang) * throatR * 1.35, oy + std::sin(ang) * throatR * 1.35, zThroat - bellR * 0.04};
+            mPipe(pTop, pMid, bellR * 0.075, alloy);
+            mPipe(pMid, pCh, bellR * 0.068, alloy);
+            double gAng = ang + 0.72;
+            Vec3d ga{ox + std::cos(gAng) * bellR * 0.68, oy + std::sin(gAng) * bellR * 0.68, zTop};
+            Vec3d gb{ox + std::cos(gAng) * bellR * 0.44, oy + std::sin(gAng) * bellR * 0.44, zThroat - bellR * 0.08};
+            mPipe(ga, gb, bellR * 0.048, darkAlloy);
+        }
+    } else if (variant == 2) {
+        // Super-heavy full-flow methalox booster: twin symmetric ox-rich & fuel-rich preburner turbopump domes,
+        // clean titanium machined stiffening rings, high-pressure transfer pipes & hydraulic TVC struts.
+        Color tiBright{204, 210, 220, alpha}, steelDark{108, 114, 126, alpha}, copperAlloy{188, 166, 146, alpha};
+        // Machined titanium reinforcing hoops
+        mCyl(bz + bellL * 0.14, bellR * 0.055, bellR * 0.96, bellR * 0.94, tiBright, ox, oy);
+        mCyl(bz + bellL * 0.39, bellR * 0.050, bellR * 0.80, bellR * 0.77, tiBright, ox, oy);
+        mCyl(bz + bellL * 0.62, bellR * 0.050, bellR * 0.60, bellR * 0.57, tiBright, ox, oy);
+        // Heavy bolted throat gimbal collar
+        mCyl(zThroat - bellR * 0.09, bellR * 0.16, bellR * 0.46, bellR * 0.46, steelDark, ox, oy);
+        for (int s = 0; s < 2; s++) {
+            double ang = s * PI + 0.48;
+            // Full-flow preburner & turbopump housing (one oxygen-rich, one methane-rich)
+            Vec3d pb{ox + std::cos(ang) * bellR * 0.56, oy + std::sin(ang) * bellR * 0.56, zTop - chamberL * 0.48};
+            mCyl(pb.z - bellR * 0.18, bellR * 0.36, bellR * 0.17, bellR * 0.15, s == 0 ? tiBright : copperAlloy, pb.x, pb.y);
+            mCyl(pb.z + bellR * 0.15, bellR * 0.09, bellR * 0.19, bellR * 0.19, steelDark, pb.x, pb.y);
+            // High-pressure transfer manifold down to throat & regenerative inlet
+            Vec3d topIn{ox + std::cos(ang) * bellR * 0.48, oy + std::sin(ang) * bellR * 0.48, zTop};
+            Vec3d midDrop{ox + std::cos(ang) * bellR * 0.68, oy + std::sin(ang) * bellR * 0.68, bz + bellL * 0.48};
+            mPipe(topIn, pb, bellR * 0.068, tiBright);
+            mPipe(pb, midDrop, bellR * 0.058, tiBright);
+            // Hydraulic TVC gimbal actuator
+            double gAng = ang + PI * 0.5;
+            Vec3d ga{ox + std::cos(gAng) * bellR * 0.62, oy + std::sin(gAng) * bellR * 0.62, zTop};
+            Vec3d gb{ox + std::cos(gAng) * bellR * 0.42, oy + std::sin(gAng) * bellR * 0.42, zThroat - bellR * 0.05};
+            mPipe(ga, gb, bellR * 0.044, steelDark);
+        }
+    }
 }
 
 void strut(const DrawCtx& c, const Vec3d& a, const Vec3d& b, double r, Color col);
@@ -3748,14 +3924,20 @@ void drawVessel(const VesselVisual& vv, const Mat3d& rot, const Vec3d& origin, d
                         CATALOG.defs[d.stack[k].def].prop == def.prop && (*vv.prop)[k] > 0)
                         hasProp = 1;
             }
+            int nVar = heavyNozzleVariant(def);
             for (auto& o : pos) {
                 double throatR = bellR * 0.28;
                 double chamberL = bellL * 0.25;
-                cyl(c, z0 + h - plateH - chamberL, chamberL, throatR * 1.3, throatR * 1.5, Color{90, 92, 98, 255}, o.x, o.y, em);
+                cyl(c, z0 + h - plateH - chamberL, chamberL, throatR * 1.3, throatR * 1.5,
+                    g_craftTexOn ? Color{155, 160, 168, 255} : Color{90, 92, 98, 255}, o.x, o.y, em);
                 double bz = z0 + h - plateH - bellL;
-                Color bellCol = def.powerUse > 0 ? Color{110, 120, 140, 255} : Color{75, 60, 50, 255};
+                Color bellCol = def.powerUse > 0 ? Color{110, 120, 140, 255}
+                                : (g_craftTexOn ? Color{210, 214, 220, 255}
+                                   : (nVar == 1 ? Color{68, 60, 54, 255} : (nVar == 2 ? Color{116, 122, 134, 255} : Color{75, 60, 50, 255})));
                 float glow = firing && hasProp > 0 ? (float)(0.15 + 0.4 * vv.throttle) : 0.f;
-                bellNozzle(c, MatrixIdentity(), bz, bellL * 0.78, bellR, bellCol, o.x, o.y, em, glow, def.powerUse > 0 ? FIN_METAL : FIN_NOZZLE);
+                bellNozzle(c, MatrixIdentity(), bz, bellL * 0.78, bellR, bellCol, o.x, o.y, em, glow, def.powerUse > 0 ? FIN_METAL : FIN_NOZZLE, nVar);
+                if (nVar > 0)
+                    drawHeavyEngineHardware(c, MatrixIdentity(), z0 + h - plateH, bz, bellL, bellR, throatR, chamberL, o.x, o.y, 255, em, nVar);
                 if (firing && hasProp > 0) {
                     double pa = std::clamp(vv.pressureAtm, 0.0, 1.0);
                     double thr = std::max(vv.throttle, def.minThrottle);
@@ -5206,6 +5388,7 @@ void drawCraft(const CraftVisual& cv, const Mat3d& rot, const Vec3d& origin, con
             // in flight only engines that really produce thrust get a flame (none after burnout / flameout)
             float level = cv.engine ? (i < cv.engine->size() ? (*cv.engine)[i] : 0.f) : (float)cv.throttle;
             bool firing = cv.engine ? level > 1e-3f : cv.ignited && k.stage == cv.activeStage && cv.throttle > 0;
+            int nVar = heavyNozzleVariant(*def);
             for (size_t bi = 0; bi < pos.size(); bi++) {
                 const Vec3d& o = pos[bi];
                 bool bellFiring = firing && !((k.engOff >> bi) & 1); // (nozzles the pilot switched off stay dark)
@@ -5214,10 +5397,14 @@ void drawCraft(const CraftVisual& cv, const Mat3d& rot, const Vec3d& origin, con
                      g_craftTexOn ? Color{155, 160, 168, col.a} : Color{90, 92, 98, col.a}, o.x, o.y, em);
                 double bz = h / 2 - plateH - bellL;
                 Color bellCol = def->powerUse > 0 ? Color{110, 120, 140, col.a}
-                                                  : (g_craftTexOn ? Color{205, 210, 218, col.a} : Color{75, 60, 50, col.a});
+                                                  : (g_craftTexOn ? Color{208, 212, 220, col.a}
+                                                     : (nVar == 1 ? Color{68, 60, 54, col.a}
+                                                        : (nVar == 2 ? Color{116, 122, 134, col.a} : Color{75, 60, 50, col.a})));
                 float glow = bellFiring ? (float)(0.15 + 0.4 * level) : 0.f;
-                bellNozzle(c, M, bz, bellL * 0.78, bellR, bellCol, o.x, o.y, em, glow, def->powerUse > 0 ? FIN_METAL : FIN_NOZZLE);
-                if (g_craftTexOn && !def->powerUse) {
+                bellNozzle(c, M, bz, bellL * 0.78, bellR, bellCol, o.x, o.y, em, glow, def->powerUse > 0 ? FIN_METAL : FIN_NOZZLE, nVar);
+                if (nVar > 0) {
+                    drawHeavyEngineHardware(c, M, h / 2 - plateH, bz, bellL, bellR, throatR, chamberL, o.x, o.y, col.a, em, nVar);
+                } else if (g_craftTexOn && !def->powerUse) {
                     FinScope mf(FIN_METAL);
                     Color alloy{188, 194, 202, col.a}, darkM{96, 102, 110, col.a};
                     double zTop = h / 2 - plateH;

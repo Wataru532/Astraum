@@ -13,10 +13,11 @@ enum class A {
     TransFwd, TransBack, TransUp, TransDown, TransLeft, TransRight,
     Stage, SAS, RCS, Legs, Chute, Sail, Solar, Hyperspace, MissionLog, NightVision, CameraMode, Flaps, BayDoors, PayloadRelease, PayloadCapture,
     MapView, WarpFaster, WarpSlower, WarpStop, FocusVessel, QuickSave, QuickLoad, ToggleHUD,
+    MainMenu, ReturnFactory, Vessels, SurfaceBases, Achievements, ToggleLabels, ToggleToolbar, ControlsHelp, RevertLaunch, PauseMenu,
     // editors (factory and CAD)
     Undo, Redo, Delete, Duplicate, SelectAll, SaveDesign, ToolSelect, ToolMove, ToolRotate,
     // everywhere
-    Screenshot, DebugScreen, FitView, Fullscreen,
+    Screenshot, DebugScreen, FitView, Fullscreen, OpenSettings,
     COUNT
 };
 constexpr int N = (int)A::COUNT;

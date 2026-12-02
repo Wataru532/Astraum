@@ -48,6 +48,9 @@ Phobos
 Jupiter
   Cassini's best maps of Jupiter (PIA07782), NASA/JPL/Space Science
   Institute.
+Saturn
+  Original procedural texture (tools/make_saturn_map.py) modelled on
+  public-domain NASA/JPL-Caltech/Space Science Institute Cassini observations.
 Stars
   Yale Bright Star Catalogue, 5th revised edition, D. Hoffleit and
   W. H. Warren Jr. (1991), distributed by the Harvard-Smithsonian Center for

@@ -184,6 +184,43 @@ bool stepper(float x, float y, float w, const std::string& label, double& v, dou
     return spinField({x + w - 150, y, 150, 28}, v, step, lo, hi, prec, unit, id);
 }
 
+bool showCoM = true, showCoP = true;
+std::string fStatsText, fAeroText;
+double fEditAt = -10;
+std::shared_ptr<AeroTable> fAero;
+CraftStats fCraftStats;
+
+void updateFactoryMarkers(const Design& D) {
+    std::string txt = designToText(D);
+    if (D.stack.empty()) {
+        fStatsText.clear();
+        fAeroText.clear();
+        fAero.reset();
+        fCraftStats = {};
+        return;
+    }
+    if (txt != fStatsText) {
+        fStatsText = txt;
+        fEditAt = GetTime();
+        Vec3d prevCop = fCraftStats.copAscent;
+        double prevArea = fCraftStats.frontalArea;
+        Craft fc = craftFromDesign(D);
+        fCraftStats = analyzeCraft(fc, nullptr);
+        if (prevArea > 0) {
+            fCraftStats.copAscent = prevCop;
+            fCraftStats.frontalArea = prevArea;
+        }
+    }
+    bool firstRun = fAeroText.empty();
+    if (txt != fAeroText && (firstRun || !IsMouseButtonDown(MOUSE_BUTTON_LEFT))) {
+        fAeroText = txt;
+        Craft fc = craftFromDesign(D);
+        auto comps = expandCraft(fc);
+        fAero = comps.empty() ? nullptr : aeroTableCached(comps);
+        fCraftStats = analyzeCraft(fc, fAero.get());
+    }
+}
+
 void drawScene(App& app, Rectangle view, const DesignStats& st) {
     double h = std::max(st.height, 2.0);
     double legs = 0;
@@ -272,8 +309,39 @@ void drawScene(App& app, Rectangle view, const DesignStats& st) {
     vv.seg = &seg;
     vv.bottomSeg = -1;
     gfx::drawVessel(vv, Mat3d{}, {0, 0, baseZ}, 0, norm(Vec3d{0.45, -0.55, 0.7}), 1.0f, nav::renderEye(fcam), 0.28f);
+    if (!app.design.stack.empty()) {
+        rlDisableDepthTest();
+        double mk = std::max(0.10, fcam.dist * 0.013);
+        Vec3d baseOff{0, 0, baseZ};
+        if (showCoM && fCraftStats.wet.mass > 0) {
+            Vec3d comP = fCraftStats.wet.com + baseOff;
+            DrawSphere(toF(comP), (float)mk, Color{250, 204, 21, 255});
+            DrawSphereWires(toF(comP), (float)mk * 1.6f, 6, 8, Color{20, 20, 20, 255});
+        }
+        if (showCoP && fCraftStats.frontalArea > 0) {
+            Vec3d copP = fCraftStats.copAscent + baseOff;
+            DrawSphere(toF(copP), (float)mk, Color{96, 165, 250, 255});
+            DrawSphereWires(toF(copP), (float)mk * 1.5f, 6, 8, Color{20, 40, 80, 255});
+        }
+        rlEnableDepthTest();
+    }
     nav::endViewport3D();
     if (!modal) nav::viewCube(fcam, view, homeFn);
+    if (!app.design.stack.empty()) {
+        Vector2 sp;
+        Vec3d baseOff{0, 0, baseZ};
+        if (showCoM && fCraftStats.wet.mass > 0 && nav::project(fcam, view, fCraftStats.wet.com + baseOff, sp))
+            text("CoM", sp.x + 10, sp.y - 8, 13, Color{250, 204, 21, 255}, true);
+        if (showCoP && fCraftStats.frontalArea > 0 && nav::project(fcam, view, fCraftStats.copAscent + baseOff, sp))
+            text("CoP", sp.x + 10, sp.y + 4, 13, Color{96, 165, 250, 255}, true);
+    }
+    // overlay toggles (CoM / CoP, matching CAD's toolbar)
+    if (!modal) {
+        Rectangle tb{view.x + 10, view.y + 10, 2 * 38 + 12, 46};
+        panel(tb, Color{18, 23, 32, 220}, 10);
+        if (iconButton({tb.x + 6, tb.y + 6, 34, 34}, Icon::Planet, showCoM, "Centre of mass")) showCoM = !showCoM;
+        if (iconButton({tb.x + 44, tb.y + 6, 34, 34}, Icon::Sail, showCoP, "Centre of pressure")) showCoP = !showCoP;
+    }
 
     // selection: click, Ctrl/Shift+click to add, left drag = box selection (window / crossing like Fusion)
     bool addMod = IsKeyDown(KEY_LEFT_SHIFT) || IsKeyDown(KEY_RIGHT_SHIFT) || IsKeyDown(KEY_LEFT_CONTROL) || IsKeyDown(KEY_RIGHT_CONTROL);
@@ -477,6 +545,7 @@ bool factoryDebugEye(int i, Rectangle& r) {
 void factoryFrame(App& app) {
     Design& D = app.design;
     factoryHistory(app);
+    updateFactoryMarkers(D);
     if (selected >= (int)D.stack.size()) selected = (int)D.stack.size() - 1;
     multiSel.erase(std::remove_if(multiSel.begin(), multiSel.end(), [&](int i) { return i < 0 || i >= (int)D.stack.size() || i == selected; }), multiSel.end());
     DesignStats st = analyzeDesign(D);
@@ -508,6 +577,9 @@ void factoryFrame(App& app) {
         }
         if (IsKeyPressed(KEY_UP) && selected > 0) selected--;
         if (IsKeyPressed(KEY_DOWN) && selected + 1 < (int)D.stack.size()) selected++;
+        if (keys::pressed(keys::A::SaveDesign) && !D.stack.empty()) {
+            saveDesignTo(app, D, designPath(app, D.name));
+        }
     }
 
     // ---------------- top bar
@@ -525,6 +597,7 @@ void factoryFrame(App& app) {
     };
     Rectangle rLaunch = topBtn(150, "", Icon::Rocket);
     if (primaryButton(rLaunch, "LAUNCH", Icon::Rocket, !D.stack.empty() && !modal)) {
+        app.lastWorkshop = Screen::Factory;
         app.lastLaunched = craftFromDesign(D);
         app.lastLaunchBody = -2;
         app.world.launch(app.lastLaunched);
@@ -542,12 +615,13 @@ void factoryFrame(App& app) {
     Rectangle rSet = topBtn(40, "", Icon::Gear);
     if (iconButton(rSet, Icon::Gear, false, "Settings", !modal)) app.settingsOpen = true;
     Rectangle rHome = topBtn(40, "", Icon::Home);
-    if (iconButton(rHome, Icon::Home, false, "Home screen", !modal)) {
+    if (iconButton(rHome, Icon::Home, false, "Main menu", !modal)) {
         app.screen = Screen::Menu;
         return;
     }
     Rectangle rSave = topBtn(96, "", Icon::Save);
     if (button(rSave, "Save", false, !D.stack.empty() && !modal, Icon::Save)) openSaveAs(D.name);
+    if (CheckCollisionPointRec(GetMousePosition(), rSave) && !modal) tooltip(keys::tip("Save design", keys::A::SaveDesign));
     Rectangle rLoad = topBtn(96, "", Icon::Folder);
     if (button(rLoad, "Open", false, !modal, Icon::Folder)) {
         refreshSaved(app);
@@ -792,6 +866,10 @@ void factoryFrame(App& app) {
     y2 += 22;
     kv("Total mass", massStr(st.wetMass));
     kv("Height  ·  max diameter", num(st.height, 1) + " m  ·  " + num(st.maxDiam, 2) + " m");
+    if (fCraftStats.frontalArea > 0 && fCraftStats.wet.mass > 0) {
+        kv("CoM / CoP (height)", num(fCraftStats.wet.com.z, 2) + " m  /  " + num(fCraftStats.copAscent.z, 2) + " m",
+           fCraftStats.staticMargin >= 0 ? col::good : col::warn);
+    }
     kv("Total Δv (vacuum)", thousands(st.totalDvVac) + " m/s", col::accent);
     y2 += 4;
     text("STAGE", lx, y2, 12, col::faint, true);

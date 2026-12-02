@@ -1561,6 +1561,7 @@ void cadFrame(App& app) {
             app.world.newGame(app.world.settings);
             app.gameStarted = true;
         }
+        app.lastWorkshop = Screen::CAD;
         app.lastLaunched = C;
         if (orbitStart == 1) {
             app.lastLaunchBody = -3;
@@ -1623,9 +1624,9 @@ void cadFrame(App& app) {
             tooltip(tr("Launch site (click: next, right-click: previous)") + ":  " + all);
         }
     }
-    if (button(top(150), "Back to factory", false, !modal, Icon::Factory)) { app.screen = Screen::Factory; return; }
+    if (button(top(150), "Back to factory", false, !modal, Icon::Factory)) { app.lastWorkshop = Screen::Factory; app.screen = Screen::Factory; return; }
     if (iconButton(top(40), Icon::Gear, false, "Settings", !modal)) app.settingsOpen = true;
-    if (iconButton(top(40), Icon::Home, false, "Home screen", !modal)) {
+    if (iconButton(top(40), Icon::Home, false, "Main menu", !modal)) {
         app.screen = Screen::Menu;
         return;
     }

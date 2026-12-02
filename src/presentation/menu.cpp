@@ -425,9 +425,8 @@ void settingsModal(App& app) {
         };
         volumeRow("Sound effects", app.volumePct, nullptr, 7101);
         volumeRow("Music", app.musicPct, &app.music, 7103);
-        y = wrap("Music plays now and then, with quiet pauses between the tracks.", rx, y, colW, 13, col::faint);
     }
-    y += 20;
+    y += 14;
     // ---- memory
     text("MEMORY", rx, y, 13, col::dim, true);
     y += 24;
@@ -471,7 +470,7 @@ void settingsModal(App& app) {
             app.autosaveMin = MIN[hit];
             savePrefs(app);
         }
-        y = wrap("The map is also saved when you go to the home screen or the factory, and you are asked before quitting with unsaved changes.",
+        y = wrap("The map is also saved when you go to the main menu or the factory, and you are asked before quitting with unsaved changes.",
                  rx, y - 4, colW, 13, col::faint) + 20;
     }
     // ---- rendering: physically based shading, off by default (heavy)

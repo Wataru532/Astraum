@@ -1,10 +1,14 @@
 #include "audio.hpp"
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cmath>
+#include <condition_variable>
 #include <cstdint>
 #include <cstdio>
+#include <mutex>
 #include <string>
+#include <thread>
 #include <vector>
 #include "rl.hpp"
 #include "winshell.hpp"
@@ -235,7 +239,9 @@ bool loadEmbeddedSound(int id, Sound& out) {
     return IsSoundValid(out);
 }
 
-// music: streamed from the embedded MP3s; a track, then a pause
+// music: streamed from the embedded MP3s; a track, then a pause.
+// Refilled on a dedicated lightweight thread with a larger ring buffer so main-thread frame spikes
+// never starve the MP3 stream or cause stuttering.
 struct Bgm {
     std::vector<Music> tracks;
     bool on = true;
@@ -249,6 +255,10 @@ struct Bgm {
         return (rng >> 8) / 16777216.0f;
     }
 } g_bgm;
+std::mutex g_bgmMx;
+std::condition_variable g_bgmCv;
+std::thread g_bgmThread;
+bool g_bgmStop = false;
 
 Sound toSound(const std::vector<float>& s) {
     std::vector<int16_t> pcm(s.size());
@@ -345,6 +355,8 @@ bool init() {
         else g_sounds[i] = toSound(synth((Ev)i));
         g_loaded[i] = IsSoundValid(g_sounds[i]);
     }
+    // Use a larger stream buffer (~371 ms) for music tracks so they stay resilient against CPU/GPU spikes
+    SetAudioStreamBufferSizeDefault(16384);
     for (int k = 0; k < BGM_MAX; k++) {
         const void* d = nullptr;
         size_t n = 0;
@@ -356,16 +368,33 @@ bool init() {
     }
     g_bgm.rng = (uint32_t)(GetTime() * 1e6) ^ 0x5DEECE66u ^ (uint32_t)(size_t)&g_bgm;
     g_bgm.pause = 6 + 14 * g_bgm.rand01(); // the first track a little after the start
-    SetAudioStreamBufferSizeDefault(1024); // ~23 ms latency
+    SetAudioStreamBufferSizeDefault(1024); // ~23 ms latency for continuous flight SFX mix
     g_stream = LoadAudioStream(SR, 32, 1);
     SetAudioStreamCallback(g_stream, mixCallback);
     PlayAudioStream(g_stream);
     g_ready = true;
+    if (!g_bgm.tracks.empty()) {
+        g_bgmStop = false;
+        g_bgmThread = std::thread([] {
+            std::unique_lock<std::mutex> lk(g_bgmMx);
+            while (!g_bgmStop) {
+                if (!g_bgm.paused && g_bgm.playing >= 0 && g_bgm.playing < (int)g_bgm.tracks.size())
+                    UpdateMusicStream(g_bgm.tracks[g_bgm.playing]);
+                g_bgmCv.wait_for(lk, std::chrono::milliseconds(15), [] { return g_bgmStop; });
+            }
+        });
+    }
     return true;
 }
 
 void shutdown() {
     if (!g_ready) return;
+    {
+        std::lock_guard<std::mutex> lk(g_bgmMx);
+        g_bgmStop = true;
+    }
+    g_bgmCv.notify_all();
+    if (g_bgmThread.joinable()) g_bgmThread.join();
     for (Music& m : g_bgm.tracks) {
         StopMusicStream(m);
         UnloadMusicStream(m);
@@ -427,6 +456,7 @@ void play(Ev e, float gain) {
 }
 
 void setMusic(bool on, float volume) {
+    std::lock_guard<std::mutex> lk(g_bgmMx);
     g_bgm.on = on;
     g_bgm.volume = std::clamp(volume, 0.0f, 1.0f);
     if (!on && g_bgm.playing >= 0) {
@@ -438,7 +468,9 @@ void setMusic(bool on, float volume) {
 }
 
 void pauseMusic(bool paused) {
-    if (!g_ready || paused == g_bgm.paused) return;
+    if (!g_ready) return;
+    std::lock_guard<std::mutex> lk(g_bgmMx);
+    if (paused == g_bgm.paused) return;
     g_bgm.paused = paused;
     if (g_bgm.playing < 0) return;
     if (paused) PauseMusicStream(g_bgm.tracks[g_bgm.playing]);
@@ -446,7 +478,9 @@ void pauseMusic(bool paused) {
 }
 
 void update(float dt) {
-    if (!g_ready || g_bgm.tracks.empty() || g_bgm.paused) return;
+    if (!g_ready) return;
+    std::lock_guard<std::mutex> lk(g_bgmMx);
+    if (g_bgm.tracks.empty() || g_bgm.paused) return;
     dt = std::clamp(dt, 0.0f, 0.25f);
     Bgm& b = g_bgm;
     if (b.playing >= 0) {
@@ -474,18 +508,20 @@ void update(float dt) {
     SeekMusicStream(b.tracks[k], 0);
     SetMusicVolume(b.tracks[k], 0);
     PlayMusicStream(b.tracks[k]);
+    UpdateMusicStream(b.tracks[k]);
 }
 
-int musicTracks() { return (int)g_bgm.tracks.size(); }
-int musicPlaying() { return g_bgm.playing; }
-float musicPause() { return g_bgm.playing >= 0 ? 0.0f : g_bgm.pause; }
-void musicDebugSkipPause() { g_bgm.pause = 0; }
+int musicTracks() { std::lock_guard<std::mutex> lk(g_bgmMx); return (int)g_bgm.tracks.size(); }
+int musicPlaying() { std::lock_guard<std::mutex> lk(g_bgmMx); return g_bgm.playing; }
+float musicPause() { std::lock_guard<std::mutex> lk(g_bgmMx); return g_bgm.playing >= 0 ? 0.0f : g_bgm.pause; }
+void musicDebugSkipPause() { std::lock_guard<std::mutex> lk(g_bgmMx); g_bgm.pause = 0; }
 void musicDebugSeekEnd() {
+    std::lock_guard<std::mutex> lk(g_bgmMx);
     if (g_bgm.playing < 0) return;
     Music& m = g_bgm.tracks[g_bgm.playing];
     SeekMusicStream(m, std::max(0.0f, GetMusicTimeLength(m) - 1.0f));
 }
-float musicLength(int k) { return k >= 0 && k < (int)g_bgm.tracks.size() ? GetMusicTimeLength(g_bgm.tracks[k]) : 0.0f; }
+float musicLength(int k) { std::lock_guard<std::mutex> lk(g_bgmMx); return k >= 0 && k < (int)g_bgm.tracks.size() ? GetMusicTimeLength(g_bgm.tracks[k]) : 0.0f; }
 int effectsFromFiles() { return g_fromFiles; }
 
 void setAmbient(const Ambient& a) {

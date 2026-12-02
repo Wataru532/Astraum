@@ -30,7 +30,7 @@ const Source SOURCES[] = {{"Earth", 201, 202}, {"Moon", 203, 204}, {"Mars", 205,
 // face is the spacecraft mosaic; a gas giant gets a flat map that carries the colour
 const Source COLOR_ONLY[] = {{"Mercury", 231, 0}, {"Io", 232, 0}, {"Europa", 233, 0}, {"Ganymede", 234, 0}, {"Callisto", 235, 0},
                              {"Enceladus", 236, 0}, {"Triton", 237, 0}, {"Pluto", 238, 0}, {"Charon", 239, 0}, {"Ceres", 240, 0},
-                             {"Phobos", 241, 0}, {"Jupiter", 242, 0}};
+                             {"Phobos", 241, 0}, {"Jupiter", 242, 0}, {"Saturn", 243, 0}};
 std::vector<std::vector<unsigned char>> g_color; // body -> colour JPEG of a body whose relief is generated
 constexpr double H_OFS = -12000.0, H_STEP = 0.6; // tools/make_maps.py
 
@@ -38,6 +38,7 @@ std::vector<Map> g_maps;        // one per source that loaded / body generated
 std::vector<int> g_byBody;      // body index -> map index (-1: none)
 struct Gen {
     bool want = false;
+    bool comet = false;
     double radius = 0;
     float seed = 0;
     int surf = 0;
@@ -152,10 +153,15 @@ void generate(const Gen& g, Map& m) {
         double lon = ((x + 0.5) / m.w - 0.5) * TAU, colat = (y + 0.5) / m.h * PI;
         return Vec3d{std::sin(colat) * std::cos(lon), std::sin(colat) * std::sin(lon), std::cos(colat)};
     };
-    // rolling hills / basins
+    // rolling hills / basins (+ bilobed / irregular nucleus shape for comets)
+    Body cometProxy;
+    cometProxy.comet = g.comet;
+    cometProxy.seed = g.seed;
+    cometProxy.name = g.name;
     for (int y = 0; y < m.h; y++)
         for (int x = 0; x < m.w; x++) {
-            Vec3d p = dirOf(x, y) * 3.0;
+            Vec3d dir = dirOf(x, y);
+            Vec3d p = dir * 3.0;
             double s = 0, a = 0.5, n = 0;
             for (int o = 0; o < 5; o++) {
                 s += a * vnoise(p, seed + o);
@@ -163,7 +169,9 @@ void generate(const Gen& g, Map& m) {
                 p = p * 2.07;
                 a *= 0.5;
             }
-            m.height[(size_t)y * m.w + x] = (float)((s / n - 0.5) * amp * 1.2);
+            double baseH = (s / n - 0.5) * amp * 1.2;
+            if (g.comet) baseH += (cometShapeScale(cometProxy, dir) - 1.0) * g.radius;
+            m.height[(size_t)y * m.w + x] = (float)baseH;
         }
     // craters: power-law sizes (many small, few large); bowl, raised rim and ejecta apron
     std::mt19937 rng(seed);
@@ -654,7 +662,7 @@ void init(const Universe& U) {
     for (int i = 0; i < U.count(); i++) {
         const Body& b = U.bodies[i];
         bool solid = b.surf == Surf::Rocky || b.surf == Surf::Icy || b.surf == Surf::Desert;
-        if (solid && !b.isStar && !b.gasGiant && b.radius > 0) g_gen[i] = Gen{true, b.radius, b.seed, (int)b.surf, b.name};
+        if (solid && !b.isStar && !b.gasGiant && b.radius > 0) g_gen[i] = Gen{true, b.comet, b.radius, b.seed, (int)b.surf, b.name};
     }
     for (const Source& s : SOURCES) {
         int body = U.find(s.body);

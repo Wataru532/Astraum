@@ -14,7 +14,8 @@ enum class Icon {
     Hyper, Close, Check, Target, Planet, Star, Bolt, Info, Exit, Stage, Ship, Copy, Eye, Flame, Sail,
     NavOrbit, NavPan, NavZoom, NavFit, Home, Cube, Move, Rotate, Undo, Redo, Mirror, Wire, Xray, Book, Keyboard, Pencil, Trophy, Trajectory, EyeOff,
     Base, // a surface base: a dome on the ground with a mast
-    Camera // camera body with lens (orbit / ground tracking / onboard)
+    Camera, // camera body with lens (orbit / ground tracking / onboard)
+    ChevronLeft, ChevronRight // collapsible toolbar toggle chevrons
 };
 
 namespace col {

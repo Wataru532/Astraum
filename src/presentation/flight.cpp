@@ -57,6 +57,7 @@ void initCams() {
 int selBody = -1;
 bool hyperOpen = false, vesselsOpen = false, pauseOpen = false, showLabels = true, bodyListOpen = true, logOpen = false;
 bool basesOpen = false, buildOpen = false; // the surface bases list, the build-a-base dialog
+bool toolbarOpen = true, controlsOpen = false; // collapsible bottom-left menu bar and controls help overlay
 int nightVision = 0;      // V cycles: 0 off, 1 image intensifier (green), 2 bright (natural colours, the dark lifted)
 int camMode = 0;          // F4 cycles: 0 orbit, 1 ground tracking, 2 onboard
 Vec3d g_trackDirBF{};     // ground tracking anchor in body-fixed unit coordinates
@@ -556,51 +557,122 @@ void nvEnd() {
 }
 
 // ------------------------------------------------------------------ comets and the small-body belts
-// a comet's look now: within ~5 AU of the Sun the ices sublimate - a coma and two tails, the blue ion tail
-// straight away from the Sun, the yellowish dust tail curving back along the orbit; longer and brighter as
-// it closes in (Halley in 1986: ~0.1 AU of tail at 0.6 AU from the Sun; Hale-Bopp with its 60 km nucleus more)
-struct CometLook { double bright = 0, coma = 0, lenIon = 0, lenDust = 0; Vec3d anti, back; };
+// Realistic heliocentric cometary activity:
+//  - Beyond the frost line (~3.3 AU for water ice; up to ~5.5 AU for huge CO-rich nuclei like Hale-Bopp)
+//    the comet stays dormant (dark irregular icy core, no tail).
+//  - Inside the frost line, sublimation ramps steeply (~r^-2.4): a sunlit asymmetric coma and active
+//    sunward outgassing jets form around the nucleus, feeding two physically distinct tails:
+//      1) Type I ion (plasma) tail: vivid cyan-blue CO+, razor-straight along the solar-wind aberrated
+//         anti-solar vector (anti * 420 km/s - orbital velocity, giving the real ~3-7 deg lag angle).
+//      2) Type II dust tail: broad silky golden-white syndyne fan curving back along the comet's orbit.
+struct CometLook {
+    double bright = 0, coma = 0, lenIon = 0, lenDust = 0, radius = 1000, act = 0;
+    Vec3d anti, ionDir, back, perpBack;
+    float seed = 0;
+};
 bool cometLook(const World& W, int i, CometLook& c) {
     const Body& b = W.U.bodies[i];
     if (!b.comet) return false;
     int star = W.U.hostStar(i);
     Vec3d r = W.U.relPos(W.states, i, star);
     double rAU = len(r) / AU;
-    double act = std::clamp((5.0 - rAU) / 4.5, 0.0, 1.0);
-    if (act <= 0) return false;
-    act *= act;
-    double g = 1.0 / std::max(rAU, 0.25), size = std::sqrt(std::max(b.radius, 500.0) / 5000.0);
-    c.bright = std::clamp(act * (0.45 + 0.75 * std::min(g, 3.0)) * std::sqrt(size), 0.08, 1.0);
-    c.coma = 6e7 * std::sqrt(act) * g * size;
-    c.lenIon = AU * 0.10 * act * std::min(g, 4.0) * size;
-    c.lenDust = 0.65 * c.lenIon;
+    double size = std::sqrt(std::max(b.radius, 500.0) / 5000.0);
+    // Frost-line activation: water-ice sublimation turns on inside ~3.3 AU; giant nuclei (e.g. Hale-Bopp) show weak CO coma further out
+    double frostWater = 3.4;
+    double frostCO = std::min(6.0, 3.6 + 0.75 * std::max(0.0, size - 1.0));
+    double wWater = std::clamp((frostWater - rAU) / (frostWater - 0.55), 0.0, 1.0);
+    wWater = wWater * wWater * (3.0 - 2.0 * wWater);
+    double wCO = std::clamp((frostCO - rAU) / std::max(0.8, frostCO - 1.5), 0.0, 1.0);
+    wCO = wCO * wCO * 0.22;
+    double act = std::clamp(wWater + wCO, 0.0, 1.0);
+    if (act <= 0.002) return false;
+    double flux = std::pow(1.0 / std::max(rAU, 0.22), 1.35);
+    c.act = act;
+    c.radius = b.radius;
+    c.seed = b.seed;
+    c.bright = std::clamp(act * (0.28 + 0.65 * std::min(flux, 3.8)) * std::sqrt(size), 0.04, 1.0);
+    c.coma = std::max(b.radius * 6.0, 4.8e7 * std::pow(act, 0.7) * std::min(flux, 3.5) * size);
+    // Tail lengths stay small near frost line and blossom dramatically inside ~1.8 AU
+    double tailGrow = std::pow(act, 1.45);
+    c.lenIon = AU * 0.12 * tailGrow * std::min(flux, 4.5) * size;
+    c.lenDust = 0.68 * c.lenIon;
     c.anti = norm(r);
     Vec3d v = W.U.relVel(W.states, i, star);
-    c.back = len(v) > 0 ? -norm(v) : Vec3d{};
+    c.back = len(v) > 1e-3 ? -norm(v) : Vec3d{};
+    // Solar wind (~420 km/s radial outward) minus comet orbital velocity gives the true aberrated plasma tail vector
+    Vec3d windRel = c.anti * 420000.0 - v;
+    c.ionDir = len(windRel) > 1e-3 ? norm(windRel) : c.anti;
+    Vec3d pb = c.back - c.anti * dot(c.back, c.anti);
+    c.perpBack = len(pb) > 1e-6 ? norm(pb) : anyPerp(c.anti);
     return true;
 }
-// draws the coma and the tails; place(P, worldSize, pos, size) turns a camera-relative point [m] and a size [m]
-// into the drawing space of the view (false: not drawn)
+// draws the coma, close-up sunlit outgassing jets, filamentary ion tail and curved dust fan;
+// place(P, worldSize, pos, size) turns a camera-relative point [m] and a size [m] into the drawing space of the view
 template <class F> void drawComet(const CometLook& c, const Vec3d& rel, F place) {
     Vector3 p;
     float s;
     auto glow = [&](const Vec3d& P, double w, Color col) {
+        if (col.a == 0) return;
         if (place(P, w, p, s)) gfx::drawGlow(p, s, col);
     };
-    unsigned char a0 = (unsigned char)(220 * c.bright);
-    glow(rel, c.coma * 2.5, Color{190, 225, 255, a0});
-    glow(rel, c.coma * 0.6, Color{235, 245, 255, a0});
-    // the tails: overlapping glows, their width growing along the tail (a few % of its length: a continuous band)
-    const int N = 72;
+    double camDist = len(rel);
+    // When flying close to the irregular comet nucleus, soften the large astronomical coma so it never blinds the core
+    double nearFade = std::clamp((camDist - c.radius * 3.0) / std::max(c.coma * 0.45, c.radius * 30.0), 0.14, 1.0);
+    // Asymmetric sunlit coma: slightly shifted sunward (-c.anti) where solar heating drives sublimation
+    Vec3d comaShift = -c.anti * (c.coma * 0.14);
+    unsigned char aOuter = (unsigned char)(145 * c.bright * nearFade);
+    unsigned char aInner = (unsigned char)(210 * c.bright * nearFade);
+    glow(rel + comaShift * 0.5, c.coma * 3.0, Color{155, 205, 255, (unsigned char)(aOuter * 0.55)});
+    glow(rel + comaShift, c.coma * 1.45, Color{205, 232, 255, aOuter});
+    glow(rel + comaShift * 1.15, c.coma * 0.48, Color{245, 248, 255, aInner});
+
+    // Close-up sunlit outgassing jets (Rosetta 67P style fan plumes emerging from active vents on the dayside)
+    if (camDist < c.coma * 4.5 && c.act > 0.08) {
+        double jetVis = std::clamp(1.0 - (camDist / (c.coma * 4.5)), 0.0, 1.0) * std::min(1.0, c.bright * 1.4);
+        Vec3d sunD = -c.anti;
+        Vec3d e1 = anyPerp(sunD), e2 = cross(sunD, e1);
+        for (int j = 0; j < 3; j++) {
+            double ang = c.seed * 2.1 + j * 2.094;
+            double tilt = 0.25 + 0.22 * j;
+            Vec3d jDir = norm(sunD * std::cos(tilt) + (e1 * std::cos(ang) + e2 * std::sin(ang)) * std::sin(tilt));
+            double jLen = c.radius * (8.0 + 18.0 * c.act);
+            for (int k = 1; k <= 14; k++) {
+                double f = (double)k / 14.0;
+                // Sunward jet starts narrow at active pit, widens and curves gently back under solar radiation pressure
+                Vec3d P = rel + jDir * (c.radius * 0.85 + jLen * f) + c.anti * (jLen * 0.32 * f * f);
+                double w = c.radius * (0.45 + 3.2 * f);
+                unsigned char aj = (unsigned char)(62 * jetVis * std::pow(1.0 - f, 1.4));
+                glow(P, w, Color{215, 230, 248, aj});
+            }
+        }
+    }
+
+    // Continuous overlapping ion tail (narrow cyan-blue plasma rays along solar-wind aberrated vector)
+    // and curved broad golden-white dust fan (syndyne dispersion between anti-solar and trailing orbital arc)
+    const int N = 128;
     for (int k = 1; k <= N; k++) {
-        double f = (double)k / N;
-        // ion tail: straight, narrow, blue
-        double wi = std::max(c.coma * 0.8, c.lenIon * (0.012 + 0.05 * f));
-        glow(rel + c.anti * (c.lenIon * f), wi, Color{110, 160, 255, (unsigned char)(110 * c.bright * std::pow(1 - f, 1.1))});
-        // dust tail: wider, curving back along the orbit
-        Vec3d d = c.anti * f + (c.back - c.anti * dot(c.back, c.anti)) * (0.55 * f * f);
-        double wd = std::max(c.coma * 1.2, c.lenDust * (0.02 + 0.16 * f));
-        glow(rel + d * c.lenDust, wd, Color{255, 236, 200, (unsigned char)(90 * c.bright * std::pow(1 - f, 1.5))});
+        // Quadratic spacing gives dense, silky smoothness near the head and seamless reach out to the tip
+        double u = (double)k / N;
+        double f = u * u * 0.85 + u * 0.15;
+        // Type I ion tail: straight along aberrated ionDir with subtle plasma-knot brightness undulation
+        double rayMod = 0.84 + 0.16 * std::sin(f * 26.0 + c.seed * 5.0);
+        double wi = std::max(c.coma * 0.42, c.lenIon * (0.008 + 0.042 * f));
+        unsigned char ai = (unsigned char)(74 * c.bright * nearFade * rayMod * std::pow(1.0 - f, 1.15));
+        glow(rel + c.ionDir * (c.lenIon * f), wi, Color{96, 172, 255, ai});
+        // Bright inner plasma spine
+        if (f < 0.72) {
+            unsigned char aiCore = (unsigned char)(58 * c.bright * nearFade * std::pow(1.0 - f / 0.72, 1.4));
+            glow(rel + c.ionDir * (c.lenIon * f), wi * 0.45, Color{165, 218, 255, aiCore});
+        }
+        // Type II dust tail: smooth curved scimitar fan (main bright spine + wider dispersed outer dust veil)
+        Vec3d dSpine = c.anti * f + c.perpBack * (0.42 * std::pow(f, 1.75));
+        double wd = std::max(c.coma * 0.65, c.lenDust * (0.016 + 0.14 * std::pow(f, 1.1)));
+        unsigned char ad = (unsigned char)(64 * c.bright * nearFade * std::pow(1.0 - f, 1.45));
+        glow(rel + dSpine * c.lenDust, wd, Color{255, 236, 198, ad});
+        // Secondary broader syndyne wing (heavier dust grains curving further along orbital path)
+        Vec3d dOuter = c.anti * (f * 0.92) + c.perpBack * (0.64 * std::pow(f, 1.85));
+        unsigned char ad2 = (unsigned char)(34 * c.bright * nearFade * std::pow(1.0 - f, 1.65));
+        glow(rel + dOuter * c.lenDust, wd * 1.45, Color{245, 218, 175, ad2});
     }
 }
 
@@ -1233,7 +1305,7 @@ void renderFlight(App& app, Vessel& av) {
     gfx::setSpotLights(0, nullptr, nullptr, {}, 1); // the flood lights belong to this pass only
 
     // other vessels nearby: names with the labels on; under the mouse a ring and a click switches to them
-    if (!W.hyper.active && !(pauseOpen || hyperOpen || vesselsOpen || basesOpen || buildOpen || achOpen || app.settingsOpen)) {
+    if (!W.hyper.active && !(pauseOpen || hyperOpen || vesselsOpen || basesOpen || buildOpen || achOpen || controlsOpen || app.settingsOpen)) {
         gfx::begin3D(cam, 0.25, 80000);
         Camera3D cv = gfx::current();
         gfx::end3D();
@@ -1416,7 +1488,7 @@ void vesselMenu(App& app) {
     int idx = -1;
     for (int i = 0; i < (int)W.vessels.size(); i++)
         if (W.vessels[i].id == menuVessel && !W.vessels[i].destroyed) idx = i;
-    if (idx < 0 || idx == W.active || pauseOpen || hyperOpen || vesselsOpen || basesOpen || buildOpen || achOpen || app.settingsOpen || W.hyper.active) {
+    if (idx < 0 || idx == W.active || pauseOpen || hyperOpen || vesselsOpen || basesOpen || buildOpen || achOpen || controlsOpen || app.settingsOpen || W.hyper.active) {
         menuVessel = -1;
         return;
     }
@@ -2842,7 +2914,7 @@ void drawHUD(App& app, Vessel& av) {
         const float leftW = col2 ? 278.0f : 170.0f, rightW = 260.0f;
         Vector2 nc{SW / 2, SH - nbR - 22};
         {
-            const float toolbarRight = 12 + 11 * 46 + 16 + 10;   // the bottom-left toolbar and a gap
+            const float toolbarRight = toolbarOpen ? (12.0f + 7 * 44 + 16 + 10) : (12.0f + 54 + 10);
             const float cubeLeft = SW - 250;                     // the view cube, bottom right
             float need = toolbarRight - (nc.x - nbR - leftW), room = cubeLeft - (nc.x + nbR + rightW);
             if (need > 0 && room > 0) nc.x += std::min(need, room);
@@ -3663,8 +3735,127 @@ void flightOnEnter(App& app) {
     fcam.pitch = av && !av->landed ? 0.42 : 0.12;
     fcam.yaw = -PI / 2 + 0.55;
     fcam.tool = 0;
-    pauseOpen = hyperOpen = vesselsOpen = achOpen = basesOpen = buildOpen = false;
+    pauseOpen = hyperOpen = vesselsOpen = achOpen = basesOpen = buildOpen = controlsOpen = false;
     menuVessel = -1;
+}
+
+void controlsModal(App& app) {
+    if (!controlsOpen) return;
+    dim();
+    float SW = ui::SW(), SH = ui::SH();
+    float W = std::min(920.0f, SW - 32), H = std::min(740.0f, SH - 40);
+    Rectangle r{(SW - W) / 2, (SH - H) / 2, W, H};
+    panel(r, Color{20, 26, 36, 252}, 14);
+    icon(Icon::Keyboard, {r.x + 24, r.y + 20, 24, 24}, col::accent);
+    text("Controls", r.x + 58, r.y + 18, 24, col::text, true);
+    if (iconButton({r.x + W - 48, r.y + 16, 32, 32}, Icon::Close) || IsKeyPressed(KEY_ESCAPE) || keys::pressed(keys::A::ControlsHelp)) {
+        controlsOpen = false;
+        return;
+    }
+    using keys::A;
+    auto keyStr = [](A a) -> std::string {
+        std::string l = keys::label(a);
+        return l.empty() ? tr("Unbound") : l;
+    };
+    auto pairStr = [&](A a, A b) -> std::string {
+        std::string la = keys::label(a), lb = keys::label(b);
+        if (la.empty() && lb.empty()) return tr("Unbound");
+        return (la.empty() ? "-" : la) + " / " + (lb.empty() ? "-" : lb);
+    };
+    struct Entry { std::string action, key; };
+    struct Section { const char* title; std::vector<Entry> rows; };
+    std::vector<Section> left = {
+        {"FLIGHT ATTITUDE & THROTTLE", {
+            {tr("Pitch down / up"), pairStr(A::PitchDown, A::PitchUp)},
+            {tr("Yaw left / right"), pairStr(A::YawLeft, A::YawRight)},
+            {tr("Roll left / right"), pairStr(A::RollLeft, A::RollRight)},
+            {tr("Throttle up / down"), pairStr(A::ThrottleUp, A::ThrottleDown)},
+            {tr("Full / cut throttle"), pairStr(A::ThrottleFull, A::ThrottleCut)},
+            {tr("Activate next stage"), keyStr(A::Stage)},
+        }},
+        {"VESSEL SYSTEMS", {
+            {tr("SAS on / off"), keyStr(A::SAS)},
+            {tr("RCS on / off"), keyStr(A::RCS)},
+            {tr("RCS forward / back"), pairStr(A::TransFwd, A::TransBack)},
+            {tr("RCS up / down"), pairStr(A::TransUp, A::TransDown)},
+            {tr("RCS left / right"), pairStr(A::TransLeft, A::TransRight)},
+            {tr("Landing legs"), keyStr(A::Legs)},
+            {tr("Parachute"), keyStr(A::Chute)},
+            {tr("Solar panels"), keyStr(A::Solar)},
+            {tr("Solar sail"), keyStr(A::Sail)},
+            {tr("Flaps (next setting)"), keyStr(A::Flaps)},
+            {tr("Payload bay doors"), keyStr(A::BayDoors)},
+            {tr("Release / capture payload"), pairStr(A::PayloadRelease, A::PayloadCapture)},
+        }},
+    };
+    std::vector<Section> right = {
+        {"VIEW, MAP & TIME WARP", {
+            {tr("Map view"), keyStr(A::MapView)},
+            {tr("Map: focus vessel"), keyStr(A::FocusVessel)},
+            {tr("Time warp slower / faster"), pairStr(A::WarpSlower, A::WarpFaster)},
+            {tr("Real time"), keyStr(A::WarpStop)},
+            {tr("Camera mode"), keyStr(A::CameraMode)},
+            {tr("Night vision"), keyStr(A::NightVision)},
+            {tr("Toggle labels"), keyStr(A::ToggleLabels)},
+            {tr("Show / hide HUD"), keyStr(A::ToggleHUD)},
+            {tr("Show / hide menu bar"), keyStr(A::ToggleToolbar)},
+            {tr("Fit view"), keyStr(A::FitView)},
+            {tr("Take screenshot"), keyStr(A::Screenshot)},
+        }},
+        {"SCREENS & MENUS", {
+            {tr("Main menu"), keyStr(A::MainMenu)},
+            {tr("Return to factory"), keyStr(A::ReturnFactory)},
+            {tr("Vessels"), keyStr(A::Vessels)},
+            {tr("Surface bases"), keyStr(A::SurfaceBases)},
+            {tr("Hyperspace"), keyStr(A::Hyperspace)},
+            {tr("Mission log"), keyStr(A::MissionLog)},
+            {tr("Achievements"), keyStr(A::Achievements)},
+            {tr("Quicksave / quickload"), pairStr(A::QuickSave, A::QuickLoad)},
+            {tr("Revert to launch"), keyStr(A::RevertLaunch)},
+            {tr("Settings"), keyStr(A::OpenSettings)},
+            {tr("Pause menu"), std::string("Esc / ") + keyStr(A::PauseMenu)},
+            {tr("Controls"), keyStr(A::ControlsHelp)},
+        }},
+        {"MOUSE", {
+            {tr("Orbit camera"), tr("Right-drag")},
+            {tr("Pan / zoom"), tr("Middle-drag / Wheel")},
+            {tr("Map: body info / focus / target"), tr("Click / Double-click / Right-click")},
+        }},
+    };
+    auto colHeight = [](const std::vector<Section>& secs) {
+        float h = 8;
+        for (const auto& s : secs) h += 28 + s.rows.size() * 25.0f + 10;
+        return h;
+    };
+    Rectangle area{r.x + 16, r.y + 58, W - 32, H - 126};
+    float contentH = std::max(colHeight(left), colHeight(right));
+    float off = beginScroll(7301, area, contentH);
+    float colW = (area.width - 36) / 2;
+    auto drawCol = [&](float x, const std::vector<Section>& secs) {
+        float y = area.y + 4 - off;
+        for (const auto& s : secs) {
+            text(s.title, x, y + 6, 12, col::accent, true);
+            y += 28;
+            for (const auto& e : s.rows) {
+                if (y + 24 >= area.y && y <= area.y + area.height) {
+                    text(fitRaw(e.action, colW - 148, 14), x, y + 3, 14, col::text);
+                    textR(fitRaw(e.key, 144, 13, true), x + colW, y + 3, 13, col::dim, true);
+                }
+                y += 25;
+            }
+            y += 10;
+        }
+    };
+    drawCol(area.x + 8, left);
+    drawCol(area.x + 24 + colW, right);
+    endScroll();
+    float by = r.y + H - 56;
+    if (button({r.x + 24, by, 260, 40}, "Key bindings", false, true, Icon::Keyboard)) {
+        controlsOpen = false;
+        app.settingsOpen = true;
+        app.keysOpen = true;
+    }
+    if (primaryButton({r.x + W - 184, by, 160, 40}, "Done", Icon::Check)) controlsOpen = false;
 }
 
 // sounds of the watched vessel: events from the simulation and the continuous engine / wind / RCS mix
@@ -3743,6 +3934,11 @@ static void flightSound(App& app, Vessel& av, bool paused) {
     sfx::setAmbient(a);
 }
 
+void returnToWorkshop(App& app) {
+    if (app.lastWorkshop == Screen::CAD && !app.craft.comps.empty()) app.screen = Screen::CAD;
+    else app.screen = Screen::Factory;
+}
+
 void flightFrame(App& app) {
     World& W = app.world;
     if (pendingSwitch >= 0) {
@@ -3790,7 +3986,7 @@ void flightFrame(App& app) {
                     if (!W.vessels[j].destroyed && W.vessels[j].hasControl && !W.vessels[j].debris) W.active = j;
                 W.toast(trf("Recovered: {0}", nm), col::good);
                 g_airborne.erase(id);
-                app.screen = Screen::Factory;
+                returnToWorkshop(app);
                 sfx::setAmbient({});
                 return;
             }
@@ -3802,7 +3998,7 @@ void flightFrame(App& app) {
     }
     Vessel* av = W.activeVessel();
     if (!av) {
-        app.screen = Screen::Factory;
+        returnToWorkshop(app);
         sfx::setAmbient({});
         return;
     }
@@ -3813,7 +4009,7 @@ void flightFrame(App& app) {
         g_airborne.erase(av->id);
         if (recoverAsk < 0 && W.recordsOn) recoverAsk = av->id; // (not in the tutorials: they go on after a landing)
     }
-    bool modal = pauseOpen || hyperOpen || vesselsOpen || basesOpen || buildOpen || achOpen || app.settingsOpen || app.closeAsk;
+    bool modal = pauseOpen || hyperOpen || vesselsOpen || basesOpen || buildOpen || achOpen || controlsOpen || app.settingsOpen || app.closeAsk;
     ui::setInputBlocked(modal);
     flightSound(app, *av, pauseOpen || app.settingsOpen || app.closeAsk);
     float dt = GetFrameTime();
@@ -3890,13 +4086,35 @@ void flightFrame(App& app) {
                 return;
             } else W.toast("No quicksave found", col::bad);
         }
+        if (keys::pressed(A::MainMenu)) {
+            if (W.warpIndex > 0) W.setWarp(0);
+            pauseOpen = false;
+            app.screen = Screen::Menu;
+            return;
+        }
+        if (keys::pressed(A::ReturnFactory)) {
+            pauseOpen = false;
+            returnToWorkshop(app);
+            return;
+        }
+        if (keys::pressed(A::Vessels)) vesselsOpen = true;
+        if (keys::pressed(A::SurfaceBases)) basesOpen = true;
+        if (keys::pressed(A::Achievements)) achOpen = true;
+        if (keys::pressed(A::ToggleLabels)) showLabels = !showLabels;
+        if (keys::pressed(A::ToggleToolbar)) toolbarOpen = !toolbarOpen;
+        if (keys::pressed(A::ControlsHelp)) controlsOpen = true;
+        if (keys::pressed(A::RevertLaunch) && !app.lastLaunched.comps.empty()) {
+            revertToLaunch(app);
+            return;
+        }
+        if (keys::pressed(A::PauseMenu)) pauseOpen = true;
         if (IsKeyPressed(KEY_ESCAPE)) {
             if (fcam.tool != 0 || mcam.tool != 0) fcam.tool = mcam.tool = 0;
             else if (menuVessel >= 0) menuVessel = -1;
             else if (recoverAsk >= 0) recoverAsk = -1;
             else pauseOpen = true;
         }
-    } else if (pauseOpen && IsKeyPressed(KEY_ESCAPE) && !app.settingsOpen) pauseOpen = false;
+    } else if (pauseOpen && (IsKeyPressed(KEY_ESCAPE) || keys::pressed(keys::A::PauseMenu)) && !app.settingsOpen) pauseOpen = false;
 
     // camera controls (Fusion-style navigation)
     initCams();
@@ -3964,7 +4182,7 @@ void flightFrame(App& app) {
     }
     wasHyper = W.hyper.active;
     av = W.activeVessel();
-    if (!av) { app.screen = Screen::Factory; return; }
+    if (!av) { returnToWorkshop(app); return; }
     updateDustParticles(W, *av, dt, pauseOpen || app.closeAsk);
 
     // ---------------- draw
@@ -4031,76 +4249,72 @@ void flightFrame(App& app) {
             nav::navBar(nc, {SWl - 150, SHl - 84}, fitFn, homeFn, false);
         }
         if (mapMode && selBody >= 0) bodyInfoPanel(app, av);
-        // bottom-left toolbar
+        // collapsible bottom-left toolbar (compact 2-row drawer when expanded so it never crowds the navball;
+        // toggle button stays fixed at the exact same bottom-left spot when opening / closing)
         float SH = ui::SH();
-        Rectangle tb{12, SH - 64, 12 * 46 + 16, 52};
-        panel(tb);
-        float bx = tb.x + 8;
         using keys::A;
-        // back to the start screen (the game goes on: "Continue" there brings it back)
-        if (iconButton({bx, tb.y + 8, 38, 36}, Icon::Home, false, "Home screen")) {
-            if (W.warpIndex > 0) W.setWarp(0);
-            pauseOpen = false;
-            app.screen = Screen::Menu;
-            return;
-        }
-        bx += 46;
-        if (iconButton({bx, tb.y + 8, 38, 36}, Icon::Map, mapMode, keys::tip("Map view", A::MapView).c_str())) {
-            mapMode = !mapMode;
-            if (mapMode && mapFocus < 0) setMapDist(std::max(len(av->r) * 3.0, W.U.bodies[av->ref].radius * 4));
-        }
-        bx += 46;
-        if (iconButton({bx, tb.y + 8, 38, 36}, Icon::Factory, false, "Factory")) { app.screen = Screen::Factory; return; }
-        bx += 46;
-        if (iconButton({bx, tb.y + 8, 38, 36}, Icon::Ship, vesselsOpen, "Vessels")) vesselsOpen = true;
-        bx += 46;
-        if (iconButton({bx, tb.y + 8, 38, 36}, Icon::Base, basesOpen, "Surface bases")) basesOpen = true;
-        bx += 46;
-        if (iconButton({bx, tb.y + 8, 38, 36}, Icon::Hyper, hyperOpen, keys::tip("Hyperspace", A::Hyperspace).c_str())) { hyperOpen = true; hyperSel = av->target; }
-        bx += 46;
-        if (iconButton({bx, tb.y + 8, 38, 36}, Icon::Info, logOpen, keys::tip("Mission log", A::MissionLog).c_str())) logOpen = !logOpen;
-        bx += 46;
-        if (iconButton({bx, tb.y + 8, 38, 36}, Icon::Trophy, achOpen, "Achievements")) achOpen = true;
-        bx += 46;
-        if (iconButton({bx, tb.y + 8, 38, 36}, Icon::Camera, camMode != 0,
-                       keys::tip(camMode == 0 ? "Camera: Orbit" : camMode == 1 ? "Camera: Ground tracking" : "Camera: Onboard", A::CameraMode).c_str(), !mapMode)) {
-            cycleCameraMode(W, *av);
-        }
-        bx += 46;
-        if (iconButton({bx, tb.y + 8, 38, 36}, Icon::Eye, nightVision != 0, keys::tip(nightVision == 0 ? "Night vision: off" : nightVision == 1 ? "Night vision: image intensifier" : "Night vision: bright", A::NightVision).c_str())) {
-            cycleNightVision(W);
-        }
-        bx += 46;
-        if (iconButton({bx, tb.y + 8, 38, 36}, Icon::Save, false, keys::tip("Quicksave", A::QuickSave).c_str())) {
-            bool ok = quickSave(app);
-            W.toast(ok ? "Quicksaved" : "Quicksave failed", ok ? col::good : col::bad);
-        }
-        bx += 46;
-        if (iconButton({bx, tb.y + 8, 38, 36}, Icon::Gear, pauseOpen, "Menu (Esc)")) pauseOpen = true;
-        {
-            // help text in the free area right of the navball panel
-            float SWf = ui::SW();
-            float hx = std::max(SWf / 2 + 96 + 260, g_navPanelRight) + 16;
-            // built from the current key bindings
-            auto k = [](A a) {
-                std::string l = keys::label(a);
-                return l.empty() ? std::string("-") : l;
-            };
-            auto two = [&](A a, A b, const char* what) { return k(a) + "/" + k(b) + " " + tr(what) + "  "; };
-            auto one = [&](A a, const char* what) { return k(a) + " " + tr(what) + "  "; };
-            std::string help;
-            if (mapMode)
-                help = tr("Right-drag rotate  ·  Wheel zoom  ·  Click body: info  ·  Double-click: focus  ·  Right-click: set target") + "  ·  " +
-                       k(A::FocusVessel) + ": " + tr("focus vessel");
-            else
-                help = two(A::PitchDown, A::PitchUp, "pitch") + two(A::YawLeft, A::YawRight, "yaw") + two(A::RollLeft, A::RollRight, "roll") +
-                       two(A::ThrottleUp, A::ThrottleDown, "throttle") + two(A::ThrottleFull, A::ThrottleCut, "full/cut") + one(A::Stage, "stage") +
-                       one(A::SAS, "SAS") + one(A::RCS, "RCS") + k(A::TransFwd) + "/" + k(A::TransBack) + " " + k(A::TransUp) + "/" + k(A::TransDown) +
-                       " " + k(A::TransLeft) + "/" + k(A::TransRight) + " " + tr("translate") + "  " + one(A::Solar, "solar") +
-                       (av->hasFlaps ? one(A::Flaps, "flaps") : std::string()) + (av->bayComp >= 0 ? one(A::BayDoors, "bay doors") : std::string()) +
-                       one(A::MissionLog, "log") + one(A::CameraMode, "camera") + one(A::NightVision, "night vision") + one(A::MapView, "map") +
-                       k(A::WarpSlower) + " " + k(A::WarpFaster) + " " + tr("warp") + "  " + one(A::ToggleHUD, "HUD") + one(A::Screenshot, "screenshot");
-            if (SWf - hx - 16 > 160) wrap(help, hx, SH - 74, SWf - hx - 16, 13, Color{150, 160, 180, 170});
+        if (!toolbarOpen) {
+            Rectangle tb{12, SH - 64, 54, 52};
+            panel(tb);
+            if (iconButton({tb.x + 8, tb.y + 8, 38, 36}, Icon::ChevronRight, false, keys::tip("Show menu bar", A::ToggleToolbar).c_str()))
+                toolbarOpen = true;
+        } else {
+            const float step = 44.0f;
+            Rectangle tb{12, SH - 108, 7 * step + 16, 96};
+            panel(tb);
+            float x0 = tb.x + 10;
+            float yTop = tb.y + 8, yBot = tb.y + 52;
+            // Top row (7): Navigation & Mission
+            float bx = x0;
+            if (iconButton({bx, yTop, 38, 36}, Icon::Home, false, keys::tip("Main menu", A::MainMenu).c_str())) {
+                if (W.warpIndex > 0) W.setWarp(0);
+                pauseOpen = false;
+                app.screen = Screen::Menu;
+                return;
+            }
+            bx += step;
+            if (iconButton({bx, yTop, 38, 36}, Icon::Map, mapMode, keys::tip("Map view", A::MapView).c_str())) {
+                mapMode = !mapMode;
+                if (mapMode && mapFocus < 0) setMapDist(std::max(len(av->r) * 3.0, W.U.bodies[av->ref].radius * 4));
+            }
+            bx += step;
+            if (iconButton({bx, yTop, 38, 36}, Icon::Factory, false, keys::tip("Return to factory", A::ReturnFactory).c_str())) {
+                returnToWorkshop(app);
+                return;
+            }
+            bx += step;
+            if (iconButton({bx, yTop, 38, 36}, Icon::Ship, vesselsOpen, keys::tip("Vessels", A::Vessels).c_str())) vesselsOpen = true;
+            bx += step;
+            if (iconButton({bx, yTop, 38, 36}, Icon::Base, basesOpen, keys::tip("Surface bases", A::SurfaceBases).c_str())) basesOpen = true;
+            bx += step;
+            if (iconButton({bx, yTop, 38, 36}, Icon::Hyper, hyperOpen, keys::tip("Hyperspace", A::Hyperspace).c_str())) { hyperOpen = true; hyperSel = av->target; }
+            bx += step;
+            if (iconButton({bx, yTop, 38, 36}, Icon::Info, logOpen, keys::tip("Mission log", A::MissionLog).c_str())) logOpen = !logOpen;
+
+            // Bottom row (7): Collapse toggle (fixed spot) + View, Save, Controls & Menu
+            bx = x0;
+            if (iconButton({bx, yBot, 38, 36}, Icon::ChevronLeft, false, keys::tip("Hide menu bar", A::ToggleToolbar).c_str()))
+                toolbarOpen = false;
+            bx += step;
+            if (iconButton({bx, yBot, 38, 36}, Icon::Trophy, achOpen, keys::tip("Achievements", A::Achievements).c_str())) achOpen = true;
+            bx += step;
+            if (iconButton({bx, yBot, 38, 36}, Icon::Camera, camMode != 0,
+                           keys::tip(camMode == 0 ? "Camera: Orbit" : camMode == 1 ? "Camera: Ground tracking" : "Camera: Onboard", A::CameraMode).c_str(), !mapMode)) {
+                cycleCameraMode(W, *av);
+            }
+            bx += step;
+            if (iconButton({bx, yBot, 38, 36}, Icon::Eye, nightVision != 0, keys::tip(nightVision == 0 ? "Night vision: off" : nightVision == 1 ? "Night vision: image intensifier" : "Night vision: bright", A::NightVision).c_str())) {
+                cycleNightVision(W);
+            }
+            bx += step;
+            if (iconButton({bx, yBot, 38, 36}, Icon::Save, false, keys::tip("Quicksave", A::QuickSave).c_str())) {
+                bool ok = quickSave(app);
+                W.toast(ok ? "Quicksaved" : "Quicksave failed", ok ? col::good : col::bad);
+            }
+            bx += step;
+            if (iconButton({bx, yBot, 38, 36}, Icon::Keyboard, controlsOpen, keys::tip("Controls", A::ControlsHelp).c_str())) controlsOpen = true;
+            bx += step;
+            if (iconButton({bx, yBot, 38, 36}, Icon::Gear, pauseOpen, "Menu (Esc)")) pauseOpen = true;
         }
     }
     if (hud && !W.hyper.active) buildBaseButton(app, *av, modal);
@@ -4108,7 +4322,7 @@ void flightFrame(App& app) {
     if (logOpen && hud) {
         // mission log: every notification of the session, newest first
         float SHf = ui::SH();
-        Rectangle lg{12, SHf - 64 - 12 - 300, 420, 300};
+        Rectangle lg{12, SHf - (toolbarOpen ? 108.0f : 64.0f) - 12 - 300, 420, 300};
         panel(lg);
         text("MISSION LOG", lg.x + 16, lg.y + 12, 13, col::dim, true);
         if (iconButton({lg.x + lg.width - 38, lg.y + 8, 28, 28}, Icon::Close)) logOpen = false;
@@ -4152,7 +4366,7 @@ void flightFrame(App& app) {
             W.active = -1;
             for (int i = 0; i < (int)W.vessels.size(); i++)
                 if (!W.vessels[i].destroyed) { W.active = i; break; }
-            app.screen = Screen::Factory;
+            returnToWorkshop(app);
             return;
         }
     }
@@ -4166,10 +4380,11 @@ void flightFrame(App& app) {
     buildModal(app);
     achievementsModal(app);
     recoverModal(app);
+    controlsModal(app);
     if (pauseOpen && !app.settingsOpen) {
         dim();
         float SW = ui::SW(), SH = ui::SH();
-        Rectangle r{(SW - 360) / 2, (SH - 580) / 2, 360, 580};
+        Rectangle r{(SW - 360) / 2, (SH - 630) / 2, 360, 630};
         panel(r, Color{20, 26, 36, 252}, 14);
         text("Paused", r.x + 24, r.y + 18, 24, col::text, true);
         float y = r.y + 70;
@@ -4213,8 +4428,12 @@ void flightFrame(App& app) {
             }
             W.toast("No saved game found", col::bad);
         }
+        if (item("Controls", Icon::Keyboard)) {
+            pauseOpen = false;
+            controlsOpen = true;
+        }
         if (item("Settings", Icon::Gear)) app.settingsOpen = true;
-        if (item("Return to factory", Icon::Factory)) { pauseOpen = false; app.screen = Screen::Factory; return; }
+        if (item("Return to factory", Icon::Factory)) { pauseOpen = false; returnToWorkshop(app); return; }
         if (item("Main menu", Icon::Exit)) { pauseOpen = false; app.screen = Screen::Menu; return; }
     }
     ui::setInputBlocked(false);
