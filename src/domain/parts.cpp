@@ -481,6 +481,51 @@ void PartCatalog::init() {
         d.color = {150, 154, 160, 255};
         defs.push_back(d);
     }
+    {
+        // narrow-body airliner high-bypass turbofan after CFM LEAP-1A (Airbus A320neo class)
+        PartDef d = mk("jet_tf120", "High-Bypass Turbofan TF-120", Cat::Aircraft, PK::Jet);
+        d.prop = Prop::JetFuel;
+        d.thrustVac = 120e3;
+        d.ispVac = d.ispSL = 8900; // bypass ratio ~11:1 (TSFC ~0.041 kg/(N h))
+        d.machMax = 0.88;
+        d.lapse = 0.72;
+        d.dryMass = 2990;
+        d.diam = 2.15;
+        d.length = 3.3;
+        d.desc = "120 kN high-bypass airliner turbofan (A320neo / LEAP-1A class). Quiet, fuel-efficient subsonic cruise on Earth.";
+        d.color = {232, 235, 240, 255};
+        defs.push_back(d);
+    }
+    {
+        // wide-body airliner high-bypass turbofan after GE GEnx-1B (Boeing 787-9 Dreamliner class, chevron nozzle)
+        PartDef d = mk("jet_tf330", "High-Bypass Turbofan TF-330", Cat::Aircraft, PK::Jet);
+        d.prop = Prop::JetFuel;
+        d.thrustVac = 330e3;
+        d.ispVac = d.ispSL = 9300;
+        d.machMax = 0.92;
+        d.lapse = 0.72;
+        d.dryMass = 6150;
+        d.diam = 2.95;
+        d.length = 4.7;
+        d.desc = "330 kN wide-body high-bypass turbofan with chevron exhaust cowl (Boeing 787 / GEnx-1B class).";
+        d.color = {234, 237, 242, 255};
+        defs.push_back(d);
+    }
+    {
+        // wide-body airliner high-bypass turbofan after Rolls-Royce Trent XWB-84 (Airbus A350-900 class)
+        PartDef d = mk("jet_tf375", "High-Bypass Turbofan TF-375", Cat::Aircraft, PK::Jet);
+        d.prop = Prop::JetFuel;
+        d.thrustVac = 375e3;
+        d.ispVac = d.ispSL = 9400;
+        d.machMax = 0.92;
+        d.lapse = 0.72;
+        d.dryMass = 7280;
+        d.diam = 3.15;
+        d.length = 5.2;
+        d.desc = "375 kN wide-body high-bypass turbofan (Airbus A350 / Trent XWB-84 class).";
+        d.color = {232, 235, 240, 255};
+        defs.push_back(d);
+    }
     // ---- more air-breathing engines (figures after real engines; names are the game's own)
     {
         // after the GE F110-GE-129 (F-16, F-15K): 76.3 kN dry, 131 kN with afterburner, 1,800 kg,
@@ -588,6 +633,15 @@ void PartCatalog::init() {
         d.length = 1.4;
         d.dryMass = 75;
         d.desc = "Retractable strut with a braked wheel (G / the gear button folds it up in flight). Rolls on the ground: take-off and landing runs. Brakes when the throttle is 0.";
+        d.color = {40, 42, 46, 255};
+        defs.push_back(d);
+    }
+    {
+        PartDef d = mk("wheel_heavy", "Heavy Landing Gear LG-4", Cat::Aircraft, PK::Wheel);
+        d.diam = 1.15; // wide-body airliner tyre (1.15 m diameter)
+        d.length = 2.6;
+        d.dryMass = 480;
+        d.desc = "Heavy retractable wide-body airliner landing gear with multi-wheel bogie and high-energy brakes (G folds it up in flight).";
         d.color = {40, 42, 46, 255};
         defs.push_back(d);
     }

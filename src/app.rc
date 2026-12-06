@@ -56,7 +56,7 @@
 215 RCDATA "../assets/maps/mars_color_hi.pak"
 216 RCDATA "../assets/maps/mars_height_hi.pak"
 
-// realistic craft PBR texture sets (Beta, assets/craft/SOURCES.txt; 14 materials x Albedo / Normal / ORM)
+// realistic craft PBR texture sets (Beta, assets/craft/SOURCES.txt; 22 materials x Albedo / Normal / ORM)
 501 RCDATA "../assets/craft/paint_albedo.jpg"
 502 RCDATA "../assets/craft/paint_normal.jpg"
 503 RCDATA "../assets/craft/paint_orm.jpg"
@@ -99,6 +99,30 @@
 540 RCDATA "../assets/craft/heavy_methalox_nozzle_albedo.jpg"
 541 RCDATA "../assets/craft/heavy_methalox_nozzle_normal.jpg"
 542 RCDATA "../assets/craft/heavy_methalox_nozzle_orm.jpg"
+543 RCDATA "../assets/craft/airliner_b787_albedo.jpg"
+544 RCDATA "../assets/craft/airliner_b787_normal.jpg"
+545 RCDATA "../assets/craft/airliner_b787_orm.jpg"
+546 RCDATA "../assets/craft/airliner_a350_albedo.jpg"
+547 RCDATA "../assets/craft/airliner_a350_normal.jpg"
+548 RCDATA "../assets/craft/airliner_a350_orm.jpg"
+549 RCDATA "../assets/craft/airliner_a320_albedo.jpg"
+550 RCDATA "../assets/craft/airliner_a320_normal.jpg"
+551 RCDATA "../assets/craft/airliner_a320_orm.jpg"
+552 RCDATA "../assets/craft/aircraft_wing_albedo.jpg"
+553 RCDATA "../assets/craft/aircraft_wing_normal.jpg"
+554 RCDATA "../assets/craft/aircraft_wing_orm.jpg"
+555 RCDATA "../assets/craft/rover_mesh_wheel_albedo.jpg"
+556 RCDATA "../assets/craft/rover_mesh_wheel_normal.jpg"
+557 RCDATA "../assets/craft/rover_mesh_wheel_orm.jpg"
+558 RCDATA "../assets/craft/mars_rover_wheel_albedo.jpg"
+559 RCDATA "../assets/craft/mars_rover_wheel_normal.jpg"
+560 RCDATA "../assets/craft/mars_rover_wheel_orm.jpg"
+561 RCDATA "../assets/craft/rover_tech_albedo.jpg"
+562 RCDATA "../assets/craft/rover_tech_normal.jpg"
+563 RCDATA "../assets/craft/rover_tech_orm.jpg"
+564 RCDATA "../assets/craft/jet_trainer_albedo.jpg"
+565 RCDATA "../assets/craft/jet_trainer_normal.jpg"
+566 RCDATA "../assets/craft/jet_trainer_orm.jpg"
 
 1 VERSIONINFO
 FILEVERSION 1,3,0,0
@@ -111,11 +135,11 @@ BEGIN
         BLOCK "040904B0"
         BEGIN
             VALUE "FileDescription", "Astraum - space exploration simulator"
-            VALUE "FileVersion", "1.3.0-beta.3"
+            VALUE "FileVersion", "1.3.0-beta.4"
             VALUE "InternalName", "Astraum"
             VALUE "OriginalFilename", "Astraum.exe"
             VALUE "ProductName", "Astraum"
-            VALUE "ProductVersion", "1.3.0-beta.3"
+            VALUE "ProductVersion", "1.3.0-beta.4"
         END
     END
     BLOCK "VarFileInfo"

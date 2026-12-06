@@ -38,11 +38,11 @@ static const double INPUT_RAMP_IN = 2.5, INPUT_RAMP_OUT = 6.0;  // keys: full in
 // control surfaces: effectiveness (deflection -> change of incidence, ~30 % chord flap) and actuator speed
 static const double SURF_TAU = 0.45, SURF_RATE = 2.0; // full travel in 0.5 s
 // a surface's role follows from what its lift turns the vessel about (g = lever x normal): an aileron
-// (roll) is the outer ~35 % of a wing's span with 10 degrees of travel, a rudder (yaw) 20 degrees, a
+// (roll) is the outer ~40 % of a wing's span with 18 degrees of travel, a rudder (yaw) 20 degrees, a
 // stabilator (pitch) 15 degrees of the whole surface. Returned: the incidence change at full deflection [rad]
 static double surfGain(const Vec3d& g) {
     double ax = std::fabs(g.x), ay = std::fabs(g.y), az = std::fabs(g.z);
-    if (az >= ax && az >= ay) return SURF_TAU * 10 * DEG * 0.35;
+    if (az >= ax && az >= ay) return SURF_TAU * 12 * DEG * 0.38;
     if (ax >= ay) return 15 * DEG; // pitch: an all-moving tailplane (as on jets), the whole surface turns
     return SURF_TAU * 20 * DEG;
 }
@@ -55,15 +55,29 @@ static Vec3d surfPoint(const Component& c, const CompPhys& p) {
 }
 // incidence change for the commanded surface positions (pitch, yaw, roll) of a surface whose lift turns the
 // vessel by g. A tailless craft (no pitch surface: a delta orbiter) flies its wings' flaps as elevons: pitch with
-// the flap's full 20 degrees, roll as ailerons
+// the flap's full 20 degrees, roll as ailerons. On aeroplanes / winged vehicles (pureAxes), each control surface
+// acts only on its primary axis so that a vertical fin (rudder) never deflects on roll inputs (which caused
+// severe adverse yaw) and ailerons/elevators stay cleanly decoupled.
 static const double ELEVON_GAIN = SURF_TAU * 20 * DEG;
-static double surfDeflect(const Vec3d& g, const Vec3d& cmd, bool elevons) {
+static double surfDeflect(const Vec3d& g, const Vec3d& cmd, bool elevons, bool pureAxes = false) {
     double gl = len(g);
     if (gl < 1e-6) return 0;
     Vec3d u = g / gl;
-    bool rollRole = std::fabs(g.z) >= std::fabs(g.x) && std::fabs(g.z) >= std::fabs(g.y);
-    if (elevons && rollRole) // (full-span elevons: the whole trailing edge rolls as well as pitches)
-        return ELEVON_GAIN * clampd(u.y * cmd.y + u.z * cmd.z, -1, 1) + ELEVON_GAIN * clampd(u.x * cmd.x, -1, 1);
+    double ax = std::fabs(g.x), ay = std::fabs(g.y), az = std::fabs(g.z);
+    bool rollRole = az >= ax && az >= ay;
+    bool yawRole = ay > ax && ay > az;
+    bool pitchRole = ax >= ay && ax > az;
+    if (elevons && rollRole) {
+        // full-span elevons: the whole trailing edge rolls as well as pitches (never reacts to yaw)
+        double rSign = g.z >= 0 ? 1.0 : -1.0;
+        double rTerm = pureAxes ? rSign * cmd.z : (u.y * cmd.y + u.z * cmd.z);
+        return ELEVON_GAIN * clampd(rTerm, -1, 1) + ELEVON_GAIN * clampd(u.x * cmd.x, -1, 1);
+    }
+    if (pureAxes) {
+        if (yawRole) return surfGain(g) * (g.y >= 0 ? 1.0 : -1.0) * clampd(cmd.y, -1, 1);
+        if (pitchRole) return surfGain(g) * (g.x >= 0 ? 1.0 : -1.0) * clampd(cmd.x, -1, 1);
+        if (rollRole) return surfGain(g) * (g.z >= 0 ? 1.0 : -1.0) * clampd(cmd.z, -1, 1);
+    }
     return surfGain(g) * clampd(dot(u, cmd), -1, 1);
 }
 
@@ -1005,6 +1019,8 @@ void setupVessel(Vessel& v, bool rebuildAero) {
             if (c.func == Func::Wing && c.shape == Shape::Airfoil) Sw += std::max(0.0, c.dims.x) * std::max(0.0, c.dims.y);
         v.lifting = Sw > 8.0;
     }
+    v.isAircraft = air && !rocket;
+    bool pureAxes = (v.isAircraft && !v.rotorcraft) || v.lifting;
     // torque per pascal at full deflection, per axis: lift change x its lever (at the flap)
     for (int i = 0; i < n; i++) {
         const Component& c = v.comps[i];
@@ -1012,10 +1028,10 @@ void setupVessel(Vessel& v, bool rebuildAero) {
         double S = std::max(0.05, c.dims.x) * std::max(0.05, c.dims.y);
         Vec3d g0 = cross(surfPoint(c, v.phys[i]) - v.mp.com, v.phys[i].axisZ);
         double k = S * wingLiftSlope(c);
-        v.ctrlAuth += Vec3d{std::fabs(k * surfDeflect(g0, {1, 0, 0}, v.tailless) * g0.x), std::fabs(k * surfDeflect(g0, {0, 1, 0}, v.tailless) * g0.y),
-                            std::fabs(k * surfDeflect(g0, {0, 0, 1}, v.tailless) * g0.z)};
+        v.ctrlAuth += Vec3d{std::fabs(k * surfDeflect(g0, {1, 0, 0}, v.tailless, pureAxes) * g0.x),
+                            std::fabs(k * surfDeflect(g0, {0, 1, 0}, v.tailless, pureAxes) * g0.y),
+                            std::fabs(k * surfDeflect(g0, {0, 0, 1}, v.tailless, pureAxes) * g0.z)};
     }
-    v.isAircraft = air && !rocket;
 }
 
 // ------------------------------------------------------------------ RCS
@@ -1615,7 +1631,8 @@ AeroOut aerodynamics(const World& W, const Vessel& v, const Vec3d& r, const Vec3
         Vec3d relF = surfPoint(v.comps[i], p) - v.mp.com;
         Vec3d vLoc = vaB + cross(w, rel);
         if (len2(v.surf) > 1e-8) {
-            dA = surfDeflect(cross(relF, p.axisZ), v.surf, v.tailless);
+            bool pureAxes = (v.isAircraft && !v.rotorcraft) || v.lifting;
+            dA = surfDeflect(cross(relF, p.axisZ), v.surf, v.tailless, pureAxes);
             // a flap on a wing at a high angle of attack in hypersonic flow (an orbiter's entry) is not a
             // thin-airfoil flap: turned into the flow it takes the full impact pressure (Newtonian, Cp = 2 sin^2 of
             // its own angle), ~1.45 x what the low-speed flap effectiveness gives
@@ -1776,11 +1793,11 @@ static void rotStep(World& W, Vessel& v, double h, const Vec3d& tauExt, const Ve
     Vec3d authAll = auth + surfQ + acsA; // what the SAS can count on
     if (control && rcsReady(W, v)) authAll += Vec3d{1, 1, 1} * (v.rcsAuth * rcsThrustScale(v));
     ControlInput in = isActive ? W.ctrl : ControlInput{};
-    // a rotorcraft stands upright (+Z up): its heading turns about the craft's Z axis, so the yaw keys act
-    // there and the roll keys tilt it sideways
+    // a rotorcraft stands upright (+Z up, +Y nose, +X right): pitch down (W) tilts the nose down (-X rotation),
+    // yaw turns about +Z, and roll tilts sideways about +Y
     bool rotorcraft = v.isAircraft && v.rotorcraft;
     if (v.drivePower > 0 && (v.landed || v.rolling)) in.pitch = in.yaw = in.roll = 0; // a rover: W/S drive, A/D steer
-    const double inA[3] = {in.pitch, rotorcraft ? in.roll : in.yaw, rotorcraft ? in.yaw : in.roll};
+    const double inA[3] = {rotorcraft ? -in.pitch : in.pitch, rotorcraft ? in.roll : in.yaw, rotorcraft ? in.yaw : in.roll};
     bool man[3] = {std::fabs(inA[0]) > 0.01, std::fabs(inA[1]) > 0.01, std::fabs(inA[2]) > 0.01};
     bool manual = man[0] || man[1] || man[2];
     // an aeroplane: the pilot moves the control surfaces themselves (stick and pedals), nothing else turns it
@@ -1792,6 +1809,30 @@ static void rotStep(World& W, Vessel& v, double h, const Vec3d& tauExt, const Ve
     bool sasOn = control && v.sas != SAS::Off;
     double wd[3] = {0, 0, 0};
     if (control) sasRollTrack(v, man[2]);
+    if (sasOn && v.sas == SAS::Stability && planeSurf && !v.landed && !v.rolling && v.tDynP > 40 && len2(v.r) > 1) {
+        // Airborne fixed-wing aircraft with Stability SAS (fly-by-wire / coordinated-turn damper):
+        // instead of locking inertial rates to zero (which fights banking turns), command the kinematic
+        // coordinated-turn pitch & yaw rates for the current bank angle and damp sideslip to zero.
+        Vec3d va = W.surfaceVel(v);
+        double V = len(va);
+        if (V > 12.0) {
+            const Body& b = W.U.bodies[v.ref];
+            double g = b.GM / len2(v.r);
+            Vec3d upW = norm(v.r);
+            Vec3d uB = v.q.conj().rotate(upW);
+            Vec3d vaB = v.q.conj().rotate(va);
+            double horizW = clampd((0.92 - std::fabs(uB.z)) / 0.25, 0.0, 1.0);
+            double bank = std::atan2(uB.x, uB.y); // >0: right bank (+X left wing up)
+            double bankEff = clampd(bank, -65.0 * DEG, 65.0 * DEG);
+            double omegaTurn = (g * std::tan(bankEff) / V) * horizW;
+            double alpha = std::atan2(-vaB.y, std::max(1.0, vaB.z));
+            double beta = std::atan2(vaB.x, std::max(1.0, vaB.z));
+            double stallGuard = clampd((13.0 * DEG - alpha) / (4.0 * DEG), 0.0, 1.0);
+            wd[0] = -omegaTurn * uB.x * stallGuard;                                      // pitch-up rate for level banked turn
+            wd[1] = -omegaTurn * uB.y + clampd(2.0 * beta, -25.0 * DEG, 25.0 * DEG);     // coordinated turn yaw + sideslip damper
+            wd[2] = 0.0;                                                                  // hold current bank angle
+        }
+    }
     if (sasOn && v.sas != SAS::Stability) {
         Vec3d target = W.targetDirection(v, v.sas);
         if (len(target) > 0.5) {

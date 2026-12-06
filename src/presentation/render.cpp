@@ -1075,8 +1075,8 @@ void main() {
                 ks = 0.06; sh = 10.0; envK = 0.03;
             }
         } else {
-            vec2 uSample = (finish == 4) ? vec2(vUV.x * 1.0, vUV.y * 1.0) : uvT;
-            int useTri = isFlatCap ? 0 : (isConeSlope ? 1 : craftTriplanar);
+            vec2 uSample = (finish == 4 || craftTriplanar == 2) ? vec2(vUV.x * 1.0, vUV.y * 1.0) : uvT;
+            int useTri = (craftTriplanar == 2) ? 0 : (isFlatCap ? 0 : (isConeSlope ? 1 : craftTriplanar));
             vec3 alb, Nw, orm;
             sampleCraftPbr(Ng, vW, uSample, q3, useTri, craftNormScale, camDist, alb, Nw, orm, lostNVar);
             if (finish == 5) {
@@ -2952,6 +2952,14 @@ struct CraftPbrMat {
 CraftPbrMat g_craftMat[11]{};
 CraftPbrMat g_craftSilverFoil{};
 CraftPbrMat g_craftHeavyKerolox{}, g_craftHeavyMethalox{};
+CraftPbrMat g_craftB787{}, g_craftA350{}, g_craftA320{}, g_craftAirWing{};
+CraftPbrMat g_craftRoverMesh{}, g_craftMarsWheel{}, g_craftRoverTech{}, g_craftJetSkin{};
+const CraftPbrMat* g_craftSkin = nullptr; // optional per-component PBR skin override
+struct SkinScope {
+    const CraftPbrMat* prev;
+    explicit SkinScope(const CraftPbrMat* s) : prev(g_craftSkin) { g_craftSkin = (s && s->ok) ? s : nullptr; }
+    ~SkinScope() { g_craftSkin = prev; }
+};
 int g_nozzleVariant = 0; // 0: standard nozzle, 1: heavy kerolox (F-1 class), 2: heavy methalox
 bool g_craftTexOn = false, g_craftTexLoaded = false;
 int g_craftTexQ = -1;
@@ -2967,6 +2975,15 @@ void unloadCraftTextures() {
     drop(g_craftSilverFoil);
     drop(g_craftHeavyKerolox);
     drop(g_craftHeavyMethalox);
+    drop(g_craftB787);
+    drop(g_craftA350);
+    drop(g_craftA320);
+    drop(g_craftAirWing);
+    drop(g_craftRoverMesh);
+    drop(g_craftMarsWheel);
+    drop(g_craftRoverTech);
+    drop(g_craftJetSkin);
+    g_craftSkin = nullptr;
     g_craftTexLoaded = false;
     g_craftTexQ = -1;
     g_craftTexBytes = 0;
@@ -3030,19 +3047,27 @@ bool ensureCraftTextures(int quality) {
     g_craftSilverFoil.triplanar = 1;
     g_craftSilverFoil.ok = (g_craftSilverFoil.alb.id && g_craftSilverFoil.nrm.id && g_craftSilverFoil.orm.id);
     allOk &= g_craftSilverFoil.ok;
-    auto loadVariant = [&](CraftPbrMat& m, int baseId, float metres, float tint, float normS) {
+    auto loadVariant = [&](CraftPbrMat& m, int baseId, float metres, float tint, float normS, int tri = 0) {
         m.alb = loadCraftResTex(baseId + 0, targetRes, bytes);
         m.nrm = loadCraftResTex(baseId + 1, targetRes, bytes);
         m.orm = loadCraftResTex(baseId + 2, targetRes, bytes);
         m.metres = metres;
         m.tintMix = tint;
         m.normScale = normS;
-        m.triplanar = 0;
+        m.triplanar = tri;
         m.ok = (m.alb.id && m.nrm.id && m.orm.id);
         allOk &= m.ok;
     };
     loadVariant(g_craftHeavyKerolox, 537, 3.6f, 0.06f, 0.44f);
     loadVariant(g_craftHeavyMethalox, 540, 3.2f, 0.06f, 0.40f);
+    loadVariant(g_craftB787, 543, 1.0f, 0.05f, 0.36f, 2);
+    loadVariant(g_craftA350, 546, 1.0f, 0.05f, 0.36f, 2);
+    loadVariant(g_craftA320, 549, 1.0f, 0.05f, 0.36f, 2);
+    loadVariant(g_craftAirWing, 552, 5.5f, 0.65f, 0.34f, 0);
+    loadVariant(g_craftRoverMesh, 555, 1.0f, 0.06f, 0.62f, 2);
+    loadVariant(g_craftMarsWheel, 558, 1.0f, 0.06f, 0.58f, 2);
+    loadVariant(g_craftRoverTech, 561, 1.4f, 0.35f, 0.40f, 1);
+    loadVariant(g_craftJetSkin, 564, 3.2f, 0.92f, 0.34f, 0);
     if (!allOk) {
         unloadCraftTextures();
         return false;
@@ -3579,10 +3604,11 @@ void piece(const DrawCtx& c, const Mesh& m, const Matrix& local, Color col, floa
     setI(shipShader, shipShapeK, g_shapeK);
     g_scale = {1, 1, 1};
     g_shapeK = 0;
-    bool useCraft = g_craftTexOn && g_craftTexLoaded && g_fin >= 0 && g_fin <= 10 && g_craftMat[g_fin].ok;
+    bool useCraft = g_craftTexOn && g_craftTexLoaded && ((g_craftSkin && g_craftSkin->ok) || (g_fin >= 0 && g_fin <= 10 && g_craftMat[g_fin].ok));
     if (useCraft) {
         bool silverFoil = (g_fin == FIN_FOIL && g_craftSilverFoil.ok && col.r > 175 && col.g > 175 && col.b > 175);
-        const CraftPbrMat& cm = silverFoil ? g_craftSilverFoil
+        const CraftPbrMat& cm = (g_craftSkin && g_craftSkin->ok) ? *g_craftSkin
+            : silverFoil ? g_craftSilverFoil
             : (g_fin == FIN_NOZZLE && g_nozzleVariant == 1 && g_craftHeavyKerolox.ok) ? g_craftHeavyKerolox
             : (g_fin == FIN_NOZZLE && g_nozzleVariant == 2 && g_craftHeavyMethalox.ok) ? g_craftHeavyMethalox
             : g_craftMat[g_fin];
@@ -3592,7 +3618,7 @@ void piece(const DrawCtx& c, const Mesh& m, const Matrix& local, Color col, floa
         shipMat.maps[MATERIAL_MAP_DIFFUSE].texture = cm.alb;
         shipMat.maps[MATERIAL_MAP_NORMAL].texture = cm.nrm;
         shipMat.maps[MATERIAL_MAP_ROUGHNESS].texture = cm.orm;
-        int tri = cm.triplanar || (m.vaoId == cubeMesh.vaoId && g_fin != FIN_SOLAR) ? 1 : 0;
+        int tri = (cm.triplanar == 2) ? 2 : (cm.triplanar || (m.vaoId == cubeMesh.vaoId && g_fin != FIN_SOLAR) ? 1 : 0);
         setI(shipShader, shipCraftOn, 1);
         setF(shipShader, shipTexM, cm.metres);
         setF(shipShader, shipCraftTint, cm.tintMix);
@@ -4718,8 +4744,8 @@ const Mesh& loftMesh(const LoftParams& lp) {
     std::vector<unsigned short> I;
     for (int i = 0; i <= NZ; i++) {
         double yc, f = radius(ss[i], yc), z = ss[i] - 0.5;
-        for (int a = 0; a < NA; a++) {
-            double th = a * TAU / NA, c = std::cos(th), sn = std::sin(th);
+        for (int a = 0; a <= NA; a++) {
+            double th = (a == NA ? 0.0 : a * TAU / NA), c = std::cos(th), sn = std::sin(th);
             double x = 0.5 * f * (c < 0 ? -1 : 1) * std::pow(std::fabs(c), expo);
             double y = 0.5 * f * (sn < 0 ? -1 : 1) * std::pow(std::fabs(sn), expo) * (1 - std::fabs(yc)) + yc * 0.5;
             P.push_back(Vector3{(float)x, (float)y, (float)z});
@@ -4727,10 +4753,11 @@ const Mesh& loftMesh(const LoftParams& lp) {
             T.push_back(Vector2{(float)a / NA, (float)ss[i]});
         }
     }
+    const int STRIDE = NA + 1;
     auto tri = [&](int a, int b, int c) { I.push_back((unsigned short)a); I.push_back((unsigned short)b); I.push_back((unsigned short)c); };
     for (int i = 0; i < NZ; i++)
         for (int a = 0; a < NA; a++) {
-            int p0 = i * NA + a, p1 = i * NA + (a + 1) % NA, p2 = p0 + NA, p3 = p1 + NA;
+            int p0 = i * STRIDE + a, p1 = p0 + 1, p2 = p0 + STRIDE, p3 = p1 + STRIDE;
             tri(p0, p1, p2);
             tri(p1, p3, p2);
         }
@@ -4742,12 +4769,18 @@ const Mesh& loftMesh(const LoftParams& lp) {
         P.push_back(Vector3{0, (float)(yc * 0.5), -0.5f});
         N.push_back(Vector3{0, 0, 0});
         T.push_back(Vector2{0.5f, 0});
-        for (int a = 0; a < NA; a++) tri(ci, (a + 1) % NA, a);
+        for (int a = 0; a < NA; a++) tri(ci, a + 1, a);
     }
     for (size_t t = 0; t + 2 < I.size(); t += 3) {
         Vector3 a = P[I[t]], b = P[I[t + 1]], c = P[I[t + 2]];
         Vector3 n = Vector3CrossProduct(Vector3Subtract(b, a), Vector3Subtract(c, a));
         for (int j = 0; j < 3; j++) N[I[t + j]] = Vector3Add(N[I[t + j]], n);
+    }
+    // weld seam normals between a = 0 and a = NA so lighting is seamless across the UV wrap
+    for (int i = 0; i <= NZ; i++) {
+        int a0 = i * STRIDE, aN = i * STRIDE + NA;
+        Vector3 avg = Vector3Add(N[a0], N[aN]);
+        N[a0] = N[aN] = avg;
     }
     for (auto& n : N) n = Vector3Length(n) > 1e-12f ? Vector3Normalize(n) : Vector3{0, 0, 1};
     Mesh m = allocMesh((int)P.size(), (int)I.size() / 3);
@@ -5451,6 +5484,23 @@ void drawCraft(const CraftVisual& cv, const Mat3d& rot, const Vec3d& origin, con
         double h = k.dims.z;
         int fin = finishOf(k);
         FinScope finScope(fin);
+        const CraftPbrMat* autoSkin = nullptr;
+        if (g_craftTexOn && g_craftTexLoaded) {
+            if (k.shape == Shape::Loft && k.name.find("B787 Fuselage") != std::string::npos) autoSkin = &g_craftB787;
+            else if (k.shape == Shape::Loft && k.name.find("A350 Fuselage") != std::string::npos) autoSkin = &g_craftA350;
+            else if (k.shape == Shape::Loft && k.name.find("A320 Fuselage") != std::string::npos) autoSkin = &g_craftA320;
+            else if (k.func == Func::Wing && k.material == 0 && k.shape == Shape::Airfoil) autoSkin = &g_craftAirWing;
+            else if (k.material == 0 && (k.name.find("Rover WEB") != std::string::npos || k.name.find("Top deck") != std::string::npos ||
+                                         k.name.find("Lander body") != std::string::npos || k.name.find("Aeroshell") != std::string::npos ||
+                                         k.name.find("Mast head") != std::string::npos || k.name.find("Belly fairing") != std::string::npos))
+                autoSkin = &g_craftRoverTech;
+            else if (k.material == 0 && (k.name.find("Hawk") != std::string::npos || k.name.find("Cabin") != std::string::npos ||
+                                         k.name.find("Tail boom") != std::string::npos || k.name.find("Intake") != std::string::npos ||
+                                         k.name.find("Dorsal") != std::string::npos || k.name.find("Sponson") != std::string::npos ||
+                                         k.name.find("Engine and gearbox") != std::string::npos))
+                autoSkin = &g_craftJetSkin;
+        }
+        SkinScope skinScope(autoSkin);
         if (k.func == Func::Wing && k.shape == Shape::Airfoil && k.flap > 0 && !cv.wire) {
             drawFlappedWing(c, k, M, col, em, flapAngleAt(cv.flapPos, k.flap));
             continue;
@@ -5661,89 +5711,374 @@ void drawCraft(const CraftVisual& cv, const Mat3d& rot, const Vec3d& origin, con
             break;
         }
         case Func::Rotor: {
-            // mast and hub; blade sets turning in opposite directions (coaxial) when powered
-            double D = def ? def->diam : 2.0, hr = std::max(k.dims.x, 0.02);
-            int sets = def && def->canopies > 1 ? 2 : 1, blades = D > 3 ? 3 : 2;
+            // Detailed coaxial or single rotor: central mast, swashplate & pitch links, motor/hub cap,
+            // tapered airfoil blades with root grips and warning tips, plus subtle spin blur disc
+            double D = def ? def->diam : 2.0, hr = std::max(k.dims.x, 0.014);
+            bool isMars = def && def->id == "rotor_mars";
+            bool isTitan = def && def->id == "rotor_titan";
+            int sets = def && def->canopies > 1 ? 2 : 1;
+            int blades = (D > 3.0 || isTitan) ? 3 : 2;
             float level = cv.engine && i < cv.engine->size() ? (*cv.engine)[i] : 0.f;
-            lcyl(c, M, -h / 2, h, hr, hr * 0.8, Color{70, 72, 78, col.a}, 0, 0, em);
-            double spin = level > 0 ? GetTime() * TAU * (D > 3 ? 4.5 : 9.0) : 0.0; // drawn rate, slower than real (no strobing)
+            {
+                FinScope mf(FIN_METAL);
+                // Main rotor mast & lower drive collar (Dragonfly has a sleek aerodynamic motor pod)
+                if (isTitan) {
+                    FinScope pf(FIN_CARBON);
+                    lcyl(c, M, -h * 0.55, h * 0.65, hr * 1.65, hr * 1.35, Color{56, 60, 66, col.a}, 0, 0, em);
+                    lcyl(c, M, -h * 0.55 - hr * 0.9, hr * 0.9, hr * 0.4, hr * 1.65, Color{72, 76, 84, col.a}, 0, 0, em);
+                }
+                lcyl(c, M, -h / 2, h * 0.96, hr, hr * 0.82, Color{102, 108, 118, col.a}, 0, 0, em);
+                // Swashplate assembly below the lower rotor hub
+                double zSw = h / 2 - (sets > 1 ? std::min(0.12 * D, 0.72 * h) : 0.0) - hr * 1.9;
+                lcyl(c, M, zSw, hr * 0.42, hr * 2.1, hr * 2.1, Color{156, 162, 172, col.a}, 0, 0, em);
+                lcyl(c, M, zSw + hr * 0.48, hr * 0.34, hr * 1.85, hr * 1.85, Color{84, 88, 96, col.a}, 0, 0, em);
+                // Pitch-control links
+                for (int pl = 0; pl < 3; pl++) {
+                    double pa = pl * TAU / 3.0 + 0.35;
+                    lcyl(c, M, zSw + hr * 0.75, hr * 1.4, hr * 0.16, hr * 0.16, Color{192, 196, 204, col.a},
+                         std::cos(pa) * hr * 1.55, std::sin(pa) * hr * 1.55, em);
+                }
+                // Aerodynamic spinner / hub cap at top of mast
+                lcyl(c, M, h / 2 + hr * 0.25, hr * 1.3, hr * 1.45, hr * 0.25, Color{74, 78, 86, col.a}, 0, 0, em);
+            }
+            double spin = level > 0 ? GetTime() * TAU * (D > 3 ? 4.5 : 9.0) : 0.0;
+            AirfoilParams bp{isMars ? 0.42 : (isTitan ? 0.58 : 0.85), 0.0, -1};
             for (int st = 0; st < sets; st++) {
-                double z = h / 2 - st * std::min(0.12 * D, 0.8 * h);
-                lcyl(c, M, z - hr * 0.6, hr * 1.2, hr * 1.6, hr * 1.6, Color{55, 57, 62, col.a}, 0, 0, em);
-                double a0 = (st == 0 ? spin : -spin) + st * 0.6;
+                double z = h / 2 - st * std::min(0.12 * D, 0.72 * h);
+                {
+                    FinScope mf(FIN_METAL);
+                    lcyl(c, M, z - hr * 0.65, hr * 1.3, hr * 1.75, hr * 1.65, Color{72, 76, 84, col.a}, 0, 0, em);
+                }
+                double a0 = (st == 0 ? spin : -spin) + st * (PI / blades);
+                double L = D * 0.5;
+                double chord = std::max(0.024, D * (isMars ? 0.095 : (isTitan ? 0.072 : (D > 3 ? 0.044 : 0.075))));
+                double th = std::max(0.004, chord * 0.13);
+                double rRoot = hr * 1.55;
+                double bLen = std::max(0.05, L - rRoot);
+                const Mesh& bMesh = airfoilMesh(bLen / std::max(chord, 1e-4), bp);
                 for (int bl = 0; bl < blades; bl++) {
                     double a = a0 + bl * TAU / blades;
                     Mat3d Rb = rotZ(a);
-                    double L = D * 0.5, chord = std::max(0.02, D * (D > 3 ? 0.045 : 0.075)), th = std::max(0.004, D * 0.006);
-                    Vec3d p = Rb * Vec3d{L * 0.5, 0, z};
-                    g_uv = {(float)L, (float)chord};
-                    g_scale = {(float)L, (float)chord, (float)th};
-                    piece(c, cubeMesh, MatrixMultiply(toMatrix(Rb * rotX(0.12), p, L, chord, th), M), Color{36, 38, 42, col.a}, em);
+                    // Blade grip cuff at hub
+                    {
+                        FinScope mf(FIN_METAL);
+                        Vec3d pg = Rb * Vec3d{rRoot * 0.85, 0, z};
+                        g_uv = {(float)(rRoot * 0.9), (float)(chord * 0.45)};
+                        g_scale = {(float)(rRoot * 0.9), (float)(chord * 0.45), (float)(th * 1.7)};
+                        piece(c, cubeMesh, MatrixMultiply(toMatrix(Rb, pg, rRoot * 0.9, chord * 0.45, th * 1.7), M), Color{122, 128, 138, col.a}, em);
+                    }
+                    // Main tapered carbon-composite airfoil blade
+                    {
+                        FinScope cf(FIN_CARBON);
+                        double mainL = bLen * (D > 3.0 ? 0.90 : 0.96);
+                        Vec3d p = Rb * Vec3d{rRoot + mainL * 0.5, 0, z};
+                        g_uv = {(float)mainL, (float)chord};
+                        g_scale = {(float)mainL, (float)chord, (float)th};
+                        g_shapeK = 1;
+                        Color bCol = isMars ? Color{38, 40, 44, col.a} : (isTitan ? Color{56, 60, 68, col.a} : Color{44, 48, 54, col.a});
+                        piece(c, bMesh, MatrixMultiply(toMatrix(Rb * rotX(0.14), p, mainL, chord, th), M), bCol, em);
+                    }
+                    // High-visibility safety tip stripe on full-scale helicopters
+                    if (D > 3.0) {
+                        FinScope pf(FIN_PAINT);
+                        double tipL = bLen * 0.10;
+                        Vec3d pt = Rb * Vec3d{rRoot + bLen * 0.95, 0, z};
+                        g_uv = {(float)tipL, (float)(chord * 0.85)};
+                        g_scale = {(float)tipL, (float)(chord * 0.85), (float)(th * 0.95)};
+                        piece(c, cubeMesh, MatrixMultiply(toMatrix(Rb * rotX(0.14), pt, tipL, chord * 0.85, th * 0.95), M), Color{236, 194, 34, col.a}, em);
+                    }
+                }
+                // Subtle translucent spinning rotor disc when powered
+                if (level > 0.05f && !cv.wire && !g_shadowPass) {
+                    FinScope pf(FIN_PAINT);
+                    unsigned char da = (unsigned char)std::clamp(18.0f + 32.0f * level, 12.f, 56.f);
+                    lcyl(c, M, z - th * 0.25, th * 0.5, L * 0.99, L * 0.99, Color{190, 198, 210, da}, 0, 0, 0.0f);
                 }
             }
             break;
         }
         case Func::Jet: {
-            // nacelle with the fan face in front (+z) and the exhaust cone at the back
+            // Detailed turbofan / jet nacelle: high-bypass airliners get polished intake lip, spinning 20-blade
+            // titanium fan + spiral spinner, chevron cowl (787 GEnx class) and core exhaust plug; fighters get
+            // variable iris nozzle petals; high-Mach engines keep their translating inlet spike.
             double r = std::max(k.dims.x, 0.1);
             JetCycle cyc = def ? def->cycle : JetCycle::Turbofan;
-            lcyl(c, M, -h / 2 + r * 0.6, h - r * 0.6, r * 0.82, r, col, 0, 0, em);
-            lcyl(c, M, h / 2 - 0.04, 0.04, r * 0.92, r * 0.92, Color{24, 25, 28, col.a}, 0, 0, em);
-            if (cyc == JetCycle::Turboramjet || cyc == JetCycle::CombinedCycle || cyc == JetCycle::Scramjet) {
-                // the translating inlet spike of a high-Mach intake (J58 / SABRE), sticking out of the cowl
-                double sl = r * (cyc == JetCycle::Scramjet ? 0.9 : 1.6);
-                lcyl(c, M, h / 2 - 0.3, 0.3 + sl * 0.15, r * 0.42, r * 0.42, Color{60, 62, 68, col.a}, 0, 0, em);
-                lcyl(c, M, h / 2 + sl * 0.15, sl * 0.85, r * 0.42, r * 0.02, Color{150, 152, 158, col.a}, 0, 0, em);
-            } else lcyl(c, M, h / 2 - 0.3, 0.26, r * 0.18, r * 0.05, Color{90, 92, 98, col.a}, 0, 0, em);
-            lcyl(c, M, -h / 2, r * 0.6, r * 0.45, r * 0.82, Color{80, 70, 62, col.a}, 0, 0, em);
+            bool highBypass = def && (def->id == "jet_tf120" || def->id == "jet_tf330" || def->id == "jet_tf375");
+            bool chevron = def && def->id == "jet_tf330";
             float level = cv.engine && i < cv.engine->size() ? (*cv.engine)[i] : 0.f;
             int mode = cv.jetMode && i < cv.jetMode->size() ? (*cv.jetMode)[i] : (level > 1e-3f ? 1 : 0);
+            if (highBypass) {
+                // Smooth multi-section barrel cowling
+                double zFront = h * 0.5, zBack = -h * 0.5;
+                double cowlL = h * 0.72;
+                double zCowlBack = zFront - cowlL;
+                {
+                    FinScope pf(FIN_PAINT);
+                    SkinScope sk(&g_craftJetSkin);
+                    // Forward barrel (slight swell at fan plane) & aft bypass taper
+                    lcyl(c, M, zFront - cowlL * 0.14, cowlL * 0.10, r * 0.99, r * 0.93, col, 0, 0, em);
+                    lcyl(c, M, zFront - cowlL * 0.58, cowlL * 0.44, r * 1.00, r * 0.99, col, 0, 0, em);
+                    lcyl(c, M, zCowlBack, cowlL * 0.42, r * 0.84, r * 1.00, col, 0, 0, em);
+                }
+                {
+                    // Polished bare-aluminum anti-ice leading-edge intake lip
+                    FinScope sf(FIN_STEEL);
+                    lcyl(c, M, zFront - cowlL * 0.05, cowlL * 0.06, r * 0.94, r * 0.87, Color{216, 222, 230, col.a}, 0, 0, em);
+                }
+                // Dark recessed intake throat & spinning 20-blade wide-chord fan
+                double zFan = zFront - cowlL * 0.24;
+                {
+                    FinScope cf(FIN_CARBON);
+                    lcyl(c, M, zFan - 0.04, cowlL * 0.22, r * 0.83, r * 0.85, Color{26, 28, 33, col.a}, 0, 0, em);
+                }
+                {
+                    FinScope mf(FIN_METAL);
+                    double fSpin = level > 0.01f ? GetTime() * TAU * (2.5 + 8.0 * level) : 0.15;
+                    const int nBl = 20;
+                    double bLen = r * 0.76, bCh = r * 0.20, bTh = std::max(0.012, r * 0.018);
+                    for (int bi = 0; bi < nBl; bi++) {
+                        double a = fSpin + bi * TAU / nBl;
+                        Mat3d Rb = rotZ(a);
+                        Vec3d p = Rb * Vec3d{r * 0.16 + bLen * 0.48, 0, zFan + 0.04};
+                        g_uv = {(float)bLen, (float)bCh};
+                        g_scale = {(float)bLen, (float)bCh, (float)bTh};
+                        piece(c, cubeMesh, MatrixMultiply(toMatrix(Rb * rotX(0.55), p, bLen, bCh, bTh), M), Color{82, 88, 98, col.a}, em);
+                    }
+                    // Central fan spinner cone + white tip mark
+                    lcyl(c, M, zFan, r * 0.34, r * 0.24, r * 0.05, Color{34, 36, 42, col.a}, 0, 0, em);
+                    lcyl(c, M, zFan + r * 0.28, r * 0.10, r * 0.07, 0.01, Color{236, 238, 242, col.a}, 0, 0, em);
+                }
+                // Boeing 787 GEnx-style serrated chevron exhaust cowl teeth
+                if (chevron) {
+                    FinScope pf(FIN_PAINT);
+                    const int nCh = 16;
+                    for (int ci = 0; ci < nCh; ci++) {
+                        double a = ci * TAU / nCh;
+                        Mat3d Rc = rotZ(a);
+                        Vec3d p = Rc * Vec3d{r * 0.83, 0, zCowlBack - r * 0.12};
+                        g_uv = {(float)(r * 0.05), (float)(r * 0.26)};
+                        g_scale = {(float)(r * 0.04), (float)(r * 0.20), (float)(r * 0.28)};
+                        piece(c, wedgeMesh, MatrixMultiply(toMatrix(Rc * rotY(PI), p, r * 0.04, r * 0.20, r * 0.28), M), col, em);
+                    }
+                }
+                // Titanium core exhaust nozzle & central plug cone protruding behind the bypass duct
+                {
+                    FinScope nf(FIN_NOZZLE);
+                    double coreL = std::max(0.2, zCowlBack - zBack);
+                    lcyl(c, M, zBack + coreL * 0.28, coreL * 0.78, r * 0.44, r * 0.58, Color{138, 128, 118, col.a}, 0, 0, em);
+                    lcyl(c, M, zBack, coreL * 0.42, r * 0.04, r * 0.30, Color{102, 96, 90, col.a}, 0, 0, em);
+                }
+            } else {
+                // Fighter / trainer / high-Mach jet nacelle
+                {
+                    FinScope pf(FIN_METAL);
+                    lcyl(c, M, -h / 2 + r * 0.65, h - r * 0.65, r * 0.84, r, col, 0, 0, em);
+                    lcyl(c, M, h / 2 - 0.04, 0.04, r * 0.92, r * 0.92, Color{24, 25, 28, col.a}, 0, 0, em);
+                }
+                if (cyc == JetCycle::Turboramjet || cyc == JetCycle::CombinedCycle || cyc == JetCycle::Scramjet) {
+                    double sl = r * (cyc == JetCycle::Scramjet ? 0.9 : 1.6);
+                    lcyl(c, M, h / 2 - 0.3, 0.3 + sl * 0.15, r * 0.42, r * 0.42, Color{60, 62, 68, col.a}, 0, 0, em);
+                    lcyl(c, M, h / 2 + sl * 0.15, sl * 0.85, r * 0.42, r * 0.02, Color{150, 152, 158, col.a}, 0, 0, em);
+                } else {
+                    lcyl(c, M, h / 2 - 0.3, 0.26, r * 0.18, r * 0.05, Color{90, 92, 98, col.a}, 0, 0, em);
+                }
+                // Variable-area turkey-feather exhaust nozzle petals
+                {
+                    FinScope nf(FIN_NOZZLE);
+                    lcyl(c, M, -h / 2, r * 0.65, r * 0.50, r * 0.84, Color{68, 62, 58, col.a}, 0, 0, em);
+                    const int nPet = 12;
+                    for (int pi = 0; pi < nPet; pi++) {
+                        double a = pi * TAU / nPet;
+                        Mat3d Rp = rotZ(a);
+                        Vec3d p = Rp * Vec3d{r * 0.67, 0, -h / 2 + r * 0.32};
+                        g_uv = {(float)(r * 0.16), (float)(r * 0.62)};
+                        g_scale = {(float)(r * 0.04), (float)(r * 0.22), (float)(r * 0.62)};
+                        piece(c, cubeMesh, MatrixMultiply(toMatrix(Rp * rotY(0.45), p, r * 0.04, r * 0.22, r * 0.62), M),
+                              Color{86, 82, 78, col.a}, em);
+                    }
+                }
+            }
             if (level > 1e-3f) {
                 CraftPlume cp;
                 cp.R = Rk;
                 cp.p.pos = k.pos + Rk * Vec3d{0, 0, -h / 2};
-                cp.p.exitR = r * 0.45;
+                cp.p.exitR = highBypass ? r * 0.36 : r * 0.45;
                 double pa = std::clamp(cv.pressureAtm, 0.0, 1.0);
                 if (mode == 3) {
-                    // closed-cycle rocket mode: a hydrolox flame that widens in the thin air
                     cp.p.exitR = r * 0.7;
                     cp.p.length = r * (3.0 + 9.0 * (1 - pa)) * (0.3 + 0.7 * level) + r;
                     cp.p.flare = 1.0 + 2.5 * (1 - pa);
                     cp.p.col = flameColor(Prop::Hydrolox);
                     cp.p.intensity = (0.3f + 0.7f * level) * 0.6f;
                 } else if (mode == 2) {
-                    // afterburner: a long orange-yellow flame
                     cp.p.length = r * (4.0 + 4.0 * level);
                     cp.p.flare = 1.1;
                     cp.p.col = Vector3{1.0f, 0.62f, 0.30f};
                     cp.p.intensity = 0.55f + 0.35f * level;
                 } else if (cyc == JetCycle::Scramjet || (cyc == JetCycle::Turboramjet && level > 0.5f)) {
-                    // hot exhaust of a ramjet: a short glow
                     cp.p.length = r * (2.0 + 2.5 * level);
                     cp.p.flare = 1.0;
                     cp.p.col = Vector3{1.0f, 0.55f, 0.32f};
                     cp.p.intensity = 0.25f + 0.25f * level;
                 } else {
-                    cp.p.length = r * (1.5 + 3.0 * level);
+                    cp.p.length = r * (highBypass ? (1.0 + 1.8 * level) : (1.5 + 3.0 * level));
                     cp.p.flare = 1.0;
-                    cp.p.col = Vector3{1.0f, 0.66f, 0.43f};
-                    cp.p.intensity = 0.12f + 0.25f * level; // a faint hot-air shimmer, no rocket flame
+                    cp.p.col = Vector3{1.0f, 0.68f, 0.48f};
+                    cp.p.intensity = highBypass ? (0.06f + 0.14f * level) : (0.12f + 0.25f * level);
                 }
                 plumes.push_back(cp);
             }
             break;
         }
         case Func::Wheel: {
-            // landing gear folds with the legs command (turning about the top of its strut); rover wheels stay
+            // Landing gear folds with the legs command; rover wheels are permanently deployed and rendered
+            // with dedicated Apollo LRV wire-mesh / Mars Perseverance machined aluminum wheel geometry & PBR skins
             float lt = cv.legsT >= 0 ? std::clamp(cv.legsT, 0.f, 1.f) : (cv.legs ? 1.f : 0.f);
-            if (retractableWheel(k) && lt <= 0.02f) break; // up in its bay, the doors closed
+            if (retractableWheel(k) && lt <= 0.02f) break;
             Matrix Mw = retractableWheel(k) && lt < 0.999f ? compMatrix(wheelAt(k, lt)) : M;
-            double tr = def ? def->diam * 0.5 : 0.35, w = tr * (def && def->powerUse > 0 ? 0.32 : 0.55);
-            lcyl(c, Mw, -h / 2, h, 0.06, 0.07, Color{150, 154, 160, col.a}, 0, 0, em);
-            g_uv = {(float)(TAU * tr), (float)w};
-            piece(c, frustum(1, 1), MatrixMultiply(toMatrix(rotY(PI / 2), {-w / 2, 0, -h / 2}, tr, tr, w), Mw), Color{30, 31, 33, col.a}, em);
-            piece(c, frustum(1, 1), MatrixMultiply(toMatrix(rotY(PI / 2), {-w / 2 - 0.005, 0, -h / 2}, tr * 0.55, tr * 0.55, w + 0.01), Mw),
-                  Color{165, 168, 172, col.a}, em);
+            double tr = def ? def->diam * 0.5 : 0.35;
+            bool isLunarWheel = def && def->id == "wheel_rover";
+            bool isMarsWheel = def && def->id == "wheel_mars";
+            if (isLunarWheel) {
+                // Apollo LRV 81.8 cm wire-mesh tire with titanium chevron treads, spun aluminum spokes, gold hubcap
+                double w = 0.23;
+                // Steering knuckle / drive motor housing on top of hub
+                {
+                    FinScope mf(FIN_METAL);
+                    lcyl(c, Mw, -h / 2 + tr * 0.15, h * 0.72, 0.042, 0.048, Color{176, 180, 188, col.a}, 0, 0, em);
+                    lcyl(c, Mw, -h / 2 - 0.05, 0.10, 0.075, 0.075, Color{96, 102, 112, col.a}, 0, 0, em);
+                }
+                // Woven wire-mesh + titanium chevron tread drum (1:1 UV PBR skin)
+                {
+                    FinScope mf(FIN_METAL);
+                    SkinScope sk(&g_craftRoverMesh);
+                    g_uv = {1.0f, 1.0f};
+                    piece(c, frustum(1, 1), MatrixMultiply(toMatrix(rotY(PI / 2), {-w / 2, 0, -h / 2}, tr, tr, w), Mw), Color{226, 224, 218, col.a}, em);
+                }
+                // Inner spun-aluminum rim & 8 radial spokes + iconic gold hubcap bumper
+                {
+                    FinScope mf(FIN_METAL);
+                    piece(c, frustum(1, 1), MatrixMultiply(toMatrix(rotY(PI / 2), {-w * 0.44, 0, -h / 2}, tr * 0.76, tr * 0.76, w * 0.88), Mw),
+                          Color{44, 46, 52, col.a}, em);
+                    for (int sp = 0; sp < 8; sp++) {
+                        double a = sp * TAU / 8.0;
+                        Mat3d Rs = rotX(a);
+                        Vec3d p = Vec3d{0, std::cos(a) * tr * 0.42, -h / 2 + std::sin(a) * tr * 0.42};
+                        g_uv = {0.06f, (float)(tr * 0.56)};
+                        g_scale = {(float)(w * 0.35), 0.025f, (float)(tr * 0.56)};
+                        piece(c, cubeMesh, MatrixMultiply(toMatrix(Rs, p, w * 0.35, 0.025, tr * 0.56), Mw), Color{186, 190, 198, col.a}, em);
+                    }
+                    // Gold-anodized hubcap with protective flange on both sides
+                    FinScope gf(FIN_FOIL);
+                    piece(c, frustum(0.75, 1.0), MatrixMultiply(toMatrix(rotY(PI / 2), {-w * 0.58, 0, -h / 2}, tr * 0.34, tr * 0.34, w * 1.16), Mw),
+                          Color{228, 178, 56, col.a}, em);
+                }
+            } else if (isMarsWheel) {
+                // Curiosity / Perseverance 52 cm hard-anodized machined aluminum wheel with 48 curved cleats & 6 titanium flexure spokes
+                double w = 0.38;
+                {
+                    FinScope mf(FIN_METAL);
+                    // Vertical steering actuator canister + fork yoke straddling wheel
+                    lcyl(c, Mw, -h / 2 + tr * 0.85, h * 0.45, 0.052, 0.058, Color{192, 196, 202, col.a}, 0, 0, em);
+                    lcyl(c, Mw, -h / 2 + tr * 1.10, 0.14, 0.075, 0.075, Color{218, 214, 202, col.a}, 0, 0, em);
+                    for (int s = -1; s <= 1; s += 2) {
+                        g_uv = {0.04f, (float)(tr * 1.05)};
+                        g_scale = {0.035f, 0.055f, (float)(tr * 1.05)};
+                        piece(c, cubeMesh, MatrixMultiply(toMatrix(Mat3d{}, {s * (w * 0.56), 0, -h / 2 + tr * 0.50}, 0.035, 0.055, tr * 1.05), Mw),
+                              Color{174, 178, 186, col.a}, em);
+                    }
+                }
+                // Anodized sinusoidal-cleat aluminum drum (1:1 UV PBR skin)
+                {
+                    FinScope mf(FIN_METAL);
+                    SkinScope sk(&g_craftMarsWheel);
+                    g_uv = {1.0f, 1.0f};
+                    piece(c, frustum(1, 1), MatrixMultiply(toMatrix(rotY(PI / 2), {-w / 2, 0, -h / 2}, tr, tr, w), Mw), Color{220, 218, 214, col.a}, em);
+                }
+                // Recessed wheel cavity + 6 curved titanium flexure spokes + central drive hub
+                {
+                    FinScope mf(FIN_METAL);
+                    piece(c, frustum(1, 1), MatrixMultiply(toMatrix(rotY(PI / 2), {-w * 0.44, 0, -h / 2}, tr * 0.82, tr * 0.82, w * 0.88), Mw),
+                          Color{34, 35, 38, col.a}, em);
+                    for (int sp = 0; sp < 6; sp++) {
+                        double a = sp * TAU / 6.0;
+                        Mat3d Rs = rotX(a + 0.25);
+                        Vec3d p = Vec3d{0, std::cos(a) * tr * 0.46, -h / 2 + std::sin(a) * tr * 0.46};
+                        g_uv = {(float)(w * 0.28), (float)(tr * 0.62)};
+                        g_scale = {(float)(w * 0.28), 0.022f, (float)(tr * 0.62)};
+                        piece(c, cubeMesh, MatrixMultiply(toMatrix(Rs, p, w * 0.28, 0.022, tr * 0.62), Mw), Color{198, 202, 210, col.a}, em);
+                    }
+                    piece(c, frustum(1, 1), MatrixMultiply(toMatrix(rotY(PI / 2), {-w * 0.56, 0, -h / 2}, tr * 0.30, tr * 0.30, w * 1.12), Mw),
+                          Color{150, 154, 162, col.a}, em);
+                    FinScope gf(FIN_FOIL);
+                    piece(c, frustum(1, 1), MatrixMultiply(toMatrix(rotY(PI / 2), {-w * 0.58, 0, -h / 2}, tr * 0.16, tr * 0.16, w * 1.16), Mw),
+                          Color{216, 174, 62, col.a}, em);
+                }
+            } else {
+                // Aircraft retractable / fixed landing gear: painted upper oleo housing, chrome shock piston,
+                // torque scissor link, and single / twin / 4-wheel bogie tires matching exact physics tire radius
+                double tireR = tr;
+                double strutR = std::clamp(k.dims.x > 0.01 ? k.dims.x : tr * 0.24, 0.045, tireR * 0.34);
+                double tireW = tireR * 0.44;
+                bool isMainBogie = k.name.find("Bogie") != std::string::npos || (def && def->id == "wheel_heavy" && k.name.find("Main") != std::string::npos);
+                bool isTwin = isMainBogie || k.name.find("Twin") != std::string::npos || (def && def->id == "wheel_heavy") || h >= 1.9;
+                {
+                    FinScope pf(FIN_PAINT);
+                    // Painted upper shock-strut cylinder
+                    lcyl(c, Mw, -h / 2 + h * 0.36, h * 0.64, strutR * 1.08, strutR * 1.20, Color{216, 220, 226, col.a}, 0, 0, em);
+                    // Diagonal side brace strut
+                    g_uv = {(float)(strutR * 1.2), (float)(h * 0.55)};
+                    g_scale = {(float)(strutR * 0.75), (float)(strutR * 0.75), (float)(h * 0.55)};
+                    piece(c, cubeMesh, MatrixMultiply(toMatrix(rotX(0.42), {0, strutR * 1.5, -h / 2 + h * 0.62}, strutR * 0.75, strutR * 0.75, h * 0.55), Mw),
+                          Color{186, 192, 200, col.a}, em);
+                }
+                {
+                    // Polished chrome oleo piston + scissor torque link
+                    FinScope sf(FIN_STEEL);
+                    lcyl(c, Mw, -h / 2, h * 0.40, strutR * 0.78, strutR * 0.78, Color{228, 232, 238, col.a}, 0, 0, em);
+                    g_uv = {(float)(strutR * 0.6), (float)(h * 0.24)};
+                    g_scale = {(float)(strutR * 0.45), (float)(strutR * 0.9), (float)(h * 0.24)};
+                    piece(c, cubeMesh, MatrixMultiply(toMatrix(rotX(-0.35), {0, -strutR * 1.1, -h / 2 + h * 0.34}, strutR * 0.45, strutR * 0.9, h * 0.24), Mw),
+                          Color{168, 174, 182, col.a}, em);
+                }
+                auto drawTire = [&](double ox, double oy) {
+                    FinScope cf(FIN_CARBON);
+                    g_uv = {(float)(TAU * tireR), (float)tireW};
+                    piece(c, frustum(1, 1), MatrixMultiply(toMatrix(rotY(PI / 2), {ox - tireW / 2, oy, -h / 2}, tireR, tireR, tireW), Mw),
+                          Color{32, 34, 38, col.a}, em);
+                    FinScope mf(FIN_METAL);
+                    piece(c, frustum(1, 1), MatrixMultiply(toMatrix(rotY(PI / 2), {ox - tireW * 0.52, oy, -h / 2}, tireR * 0.52, tireR * 0.52, tireW * 1.04), Mw),
+                          Color{194, 198, 206, col.a}, em);
+                    piece(c, frustum(1, 1), MatrixMultiply(toMatrix(rotY(PI / 2), {ox - tireW * 0.55, oy, -h / 2}, tireR * 0.24, tireR * 0.24, tireW * 1.10), Mw),
+                          Color{96, 100, 108, col.a}, em);
+                };
+                if (isMainBogie) {
+                    // Wide-body 4-wheel bogie beam (two axles fore/aft x twin tires)
+                    double axOff = tireR * 1.18, xOff = strutR * 1.35 + tireW * 0.6;
+                    FinScope mf(FIN_METAL);
+                    g_uv = {(float)(strutR * 1.2), (float)(axOff * 2.2)};
+                    g_scale = {(float)(strutR * 1.1), (float)(axOff * 2.1), (float)(strutR * 0.9)};
+                    piece(c, cubeMesh, MatrixMultiply(toMatrix(Mat3d{}, {0, 0, -h / 2}, strutR * 1.1, axOff * 2.1, strutR * 0.9), Mw),
+                          Color{166, 172, 180, col.a}, em);
+                    for (int ay = -1; ay <= 1; ay += 2) {
+                        piece(c, frustum(1, 1), MatrixMultiply(toMatrix(rotY(PI / 2), {-xOff, ay * axOff, -h / 2}, strutR * 0.55, strutR * 0.55, xOff * 2), Mw),
+                              Color{156, 162, 170, col.a}, em);
+                        drawTire(-xOff, ay * axOff);
+                        drawTire(xOff, ay * axOff);
+                    }
+                } else if (isTwin) {
+                    double xOff = strutR * 1.15 + tireW * 0.55;
+                    {
+                        FinScope mf(FIN_METAL);
+                        piece(c, frustum(1, 1), MatrixMultiply(toMatrix(rotY(PI / 2), {-xOff, 0, -h / 2}, strutR * 0.52, strutR * 0.52, xOff * 2), Mw),
+                              Color{156, 162, 170, col.a}, em);
+                    }
+                    drawTire(-xOff, 0);
+                    drawTire(xOff, 0);
+                } else {
+                    drawTire(0, 0);
+                }
+            }
             break;
         }
         case Func::RCS: {
@@ -5758,6 +6093,10 @@ void drawCraft(const CraftVisual& cv, const Mat3d& rot, const Vec3d& origin, con
         }
         case Func::Legs: {
             float lt = cv.legsT >= 0 ? std::clamp(cv.legsT, 0.f, 1.f) : (cv.legs ? 1.f : 0.f);
+            bool isSkidStrut = k.name.find("Skid") != std::string::npos;
+            double rLeg = std::max(k.dims.x, 0.004);
+            double padR = std::clamp(rLeg * 2.4, 0.015, 0.35);
+            double padH = std::clamp(rLeg * 1.1, 0.010, 0.10);
             if (lt > 0.001f && lt < 0.999f) {
                 // swinging out about the hinge on the mount while the strut extends
                 Component sk = stowedLeg(k);
@@ -5767,25 +6106,65 @@ void drawCraft(const CraftVisual& cv, const Mat3d& rot, const Vec3d& origin, con
                 double s = smooth01(lt);
                 Vec3d tp = topS + (topD - topS) * s;
                 Vec3d dir = norm(Vec3d{0, 0, -1} * (1 - s) + dirD * s);
-                double Ll = sk.dims.z + (h - sk.dims.z) * s, rl = std::max(k.dims.x, 0.03);
+                double Ll = sk.dims.z + (h - sk.dims.z) * s;
                 Vec3d end = tp + dir * Ll;
-                strut(c, tp, end, rl, col);
-                strut(c, end - dir * 0.04, end + dir * 0.04, rl * 2.4 + (0.35 - rl * 2.4) * s, Color{120, 120, 126, col.a});
+                strut(c, tp, end, rLeg, col);
+                if (!isSkidStrut)
+                    strut(c, end - dir * (padH * 0.4), end + dir * (padH * 0.4), rLeg * 2.0 + (padR - rLeg * 2.0) * s, Color{120, 120, 126, col.a});
                 break;
             }
             if (lt <= 0.001f) {
                 // folded up against the side of the mount (launch configuration)
                 Component sk = stowedLeg(k);
                 Matrix Ms = compMatrix(sk);
-                double hs = sk.dims.z, rl = std::max(sk.dims.x, 0.03);
-                lcyl(c, Ms, -hs / 2, hs, rl, rl, col, 0, 0, em);
-                lcyl(c, Ms, -hs / 2 - 0.05, 0.07, rl * 2.4, rl * 2.4, Color{120, 120, 126, col.a}, 0, 0, em);
+                double hs = sk.dims.z;
+                lcyl(c, Ms, -hs / 2, hs, rLeg, rLeg, col, 0, 0, em);
+                if (!isSkidStrut)
+                    lcyl(c, Ms, -hs / 2 - padH * 0.5, padH * 0.7, rLeg * 2.0, rLeg * 2.0, Color{120, 120, 126, col.a}, 0, 0, em);
                 break;
             }
             double L = h;
-            double r = std::max(k.dims.x, 0.03);
-            lcyl(c, M, h / 2 - L, L, r, r, col, 0, 0, em);
-            lcyl(c, M, h / 2 - L - 0.08, 0.1, 0.35, 0.35, Color{120, 120, 126, col.a}, 0, 0, em);
+            lcyl(c, M, h / 2 - L, L, rLeg, rLeg, col, 0, 0, em);
+            if (!isSkidStrut) {
+                lcyl(c, M, h / 2 - L - padH * 0.8, padH, padR, padR * 0.88, Color{96, 100, 108, col.a}, 0, 0, em);
+            } else {
+                // Clean clevis collar where a helicopter skid strut meets the skid tube
+                lcyl(c, M, h / 2 - L - rLeg * 0.5, rLeg * 2.0, rLeg * 1.35, rLeg * 1.35, Color{138, 144, 154, col.a}, 0, 0, em);
+            }
+            break;
+        }
+        case Func::RTG: {
+            // NASA MMRTG (Curiosity / Perseverance / Dragonfly): white thermal-painted cylindrical generator
+            // with 8 radiating cooling fins, bolt-ring end caps and gold thermal collar
+            double r = std::max(std::max(k.dims.x, k.dims.y), 0.12);
+            Color bodyC{234, 232, 224, col.a}, finC{224, 222, 214, col.a}, capC{122, 126, 134, col.a};
+            {
+                FinScope pf(FIN_PAINT);
+                lcyl(c, M, -h * 0.44, h * 0.88, r * 0.72, r * 0.72, bodyC, 0, 0, em);
+                // 8 radial heat-rejection fins
+                const int nFin = 8;
+                double finW = r * 0.78, finTh = std::max(0.012, r * 0.08), finL = h * 0.76;
+                for (int fi = 0; fi < nFin; fi++) {
+                    double a = fi * TAU / nFin;
+                    Mat3d Rf = rotZ(a);
+                    Vec3d p = Rf * Vec3d{r * 0.70 + finW * 0.48, 0, 0};
+                    g_uv = {(float)finW, (float)finL};
+                    g_scale = {(float)finW, (float)finTh, (float)finL};
+                    piece(c, cubeMesh, MatrixMultiply(toMatrix(Rf, p, finW, finTh, finL), M), finC, em);
+                }
+            }
+            {
+                FinScope mf(FIN_METAL);
+                // Fore and aft structural flanges & end domes
+                lcyl(c, M, h * 0.42, h * 0.08, r * 0.80, r * 0.58, capC, 0, 0, em);
+                lcyl(c, M, -h * 0.50, h * 0.08, r * 0.62, r * 0.82, capC, 0, 0, em);
+                lcyl(c, M, h * 0.36, h * 0.06, r * 0.84, r * 0.84, Color{168, 172, 178, col.a}, 0, 0, em);
+                lcyl(c, M, -h * 0.42, h * 0.06, r * 0.84, r * 0.84, Color{168, 172, 178, col.a}, 0, 0, em);
+            }
+            {
+                FinScope gf(FIN_FOIL);
+                lcyl(c, M, -h * 0.44, h * 0.05, r * 0.76, r * 0.76, Color{226, 178, 52, col.a}, 0, 0, em);
+            }
             break;
         }
         case Func::Parachute: {
@@ -5846,6 +6225,28 @@ void drawCraft(const CraftVisual& cv, const Mat3d& rot, const Vec3d& origin, con
             if (def && def->kind == PK::Antenna) {
                 double rad = std::max(k.dims.x, k.dims.y);
                 drawDishAntenna(c, MatrixMultiply(toMatrix(Mat3d{}, {0, 0, -h * 0.35}), M), rad, h, col, em);
+            } else if (k.shape == Shape::Cylinder && (k.name.find("Mesh Dish") != std::string::npos || k.name.find("High-Gain Dish") != std::string::npos ||
+                                                      k.name.find("Dish antenna") != std::string::npos)) {
+                double rad = std::max(k.dims.x, k.dims.y);
+                bool goldMesh = k.name.find("Mesh Dish") != std::string::npos;
+                {
+                    FinScope df(goldMesh ? FIN_FOIL : FIN_PAINT);
+                    drawDishAntenna(c, MatrixMultiply(toMatrix(Mat3d{}, {0, 0, -h * 0.35}), M), rad, std::max(h, rad * 0.55),
+                                    goldMesh ? Color{224, 182, 74, col.a} : col, em);
+                }
+                if (goldMesh) {
+                    // Radial umbrella ribs inside the Apollo LRV deployable mesh dish
+                    FinScope mf(FIN_METAL);
+                    for (int rb = 0; rb < 8; rb++) {
+                        double a = rb * TAU / 8.0;
+                        Mat3d Rr = rotZ(a);
+                        Vec3d p = Rr * Vec3d{rad * 0.48, 0, h * 0.04};
+                        g_uv = {(float)rad, 0.02f};
+                        g_scale = {(float)(rad * 0.96), 0.010f, 0.012f};
+                        piece(c, cubeMesh, MatrixMultiply(toMatrix(Rr * rotY(-0.34), p, rad * 0.96, 0.010, 0.012), M),
+                              Color{174, 178, 186, col.a}, em);
+                    }
+                }
             } else if (def && def->kind == PK::GridFin) {
                 drawGridFin(c, M, k.dims.x, k.dims.y, k.dims.z, col, em);
             } else if (def && def->kind == PK::NoseCone && k.shape == Shape::Cylinder && k.dims.y < k.dims.x * 0.25) {

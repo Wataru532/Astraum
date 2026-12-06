@@ -2497,6 +2497,78 @@ bool airTestStep(App& app) {
         // the turbofan breathes oxygen: it gives thrust on Earth, none on Mars
         std::fprintf(T.log, "air: turbofan at sea level %.1f kN, at 10 km %.1f kN, Mach 0.8 at 10 km %.1f kN\n", jetThrust(27e3, 1.225, 0) / 1000,
                      jetThrust(27e3, 0.414, 0) / 1000, jetThrust(27e3, 0.414, 0.8) / 1000);
+        // ---- banked-turn physics verification (SAS Stability & SAS Off) on jet trainer & airliners
+        auto testBankTurn = [&](const char* craftName, double v0, double thr0, bool sasOn) {
+            World tw;
+            tw.newGame(Settings{});
+            int earth = tw.U.find("Earth");
+            tw.launchAircraft(craftNamed(craftName), earth);
+            Vessel* tv = tw.activeVessel();
+            Vec3d up0 = norm(tv->r), nose0 = tv->q.rotate({0, 0, 1}), right0 = -tv->q.rotate({1, 0, 0});
+            tv->landed = false;
+            tv->rolling = false;
+            tv->legsDeployed = false;
+            tv->r = up0 * (len(tv->r) + 1200.0);
+            tv->v = cross(tw.U.angVel(tv->ref), tv->r) + nose0 * v0;
+            tv->throttle = thr0;
+            tv->spool = thr0;
+            tv->sas = sasOn ? SAS::Stability : SAS::Off;
+            // Roll right (~30-35 deg bank) then release roll and verify heading turns right (toward right0)
+            double maxBank = 0, turnDeg = 0, noseTurnDeg = 0;
+            for (int st = 0; st < 260 && !tv->destroyed; st++) {
+                Vec3d u = norm(tv->r);
+                double bank = std::atan2(dot(tv->q.rotate({1, 0, 0}), u), dot(tv->q.rotate({0, 1, 0}), u)) / DEG;
+                maxBank = std::max(maxBank, bank);
+                ControlInput ci{};
+                if (st < 40 && bank < 34.0) ci.roll = 0.8;
+                else if (bank > 38.0) ci.roll = -0.3;
+                if (!sasOn && bank > 15.0) ci.pitch = -0.18;
+                tw.input = ci;
+                tw.update(0.05);
+            }
+            Vec3d vh = tw.surfaceVel(*tv);
+            Vec3d uEnd = norm(tv->r);
+            double spEnd = len(vh);
+            vh = vh - uEnd * dot(vh, uEnd);
+            Vec3d nEnd = tv->q.rotate({0, 0, 1});
+            nEnd = nEnd - uEnd * dot(nEnd, uEnd);
+            if (len(vh) > 1 && len(nEnd) > 0.1) {
+                vh = norm(vh);
+                nEnd = norm(nEnd);
+                turnDeg = std::atan2(dot(vh, right0), dot(vh, nose0)) / DEG;
+                noseTurnDeg = std::atan2(dot(nEnd, right0), dot(nEnd, nose0)) / DEG;
+            }
+            std::fprintf(T.log, "air: bank-turn %-24s (SAS %s): maxBank %5.1f deg, trackTurn %5.1f deg, noseTurn %5.1f deg, sp %.1f, alt %.0f m, dest=%d (%s) -> %s\n",
+                         craftName, sasOn ? "ON " : "OFF", maxBank, turnDeg, noseTurnDeg, spEnd, len(tv->r) - tw.U.bodies[earth].radius,
+                         (int)tv->destroyed, tv->fate.c_str(),
+                         (!tv->destroyed && maxBank > 20.0 && turnDeg > 18.0 && noseTurnDeg > 15.0) ? "ok" : "FAIL");
+        };
+        testBankTurn("Swift Jet Trainer", 135.0, 0.72, true);
+        testBankTurn("Swift Jet Trainer", 135.0, 0.72, false);
+        testBankTurn("Boeing 787-9 Dreamliner", 160.0, 0.78, true);
+        testBankTurn("Airbus A350-900", 160.0, 0.78, true);
+        testBankTurn("Airbus A320neo", 145.0, 0.75, true);
+        // ---- rotorcraft pitch direction check (W = PitchDown must tilt nose +Y downward toward -Z)
+        {
+            World rw;
+            rw.newGame(Settings{});
+            int earth = rw.U.find("Earth");
+            rw.launchAircraft(craftNamed("Kestrel Helicopter"), earth);
+            Vessel* rv = rw.activeVessel();
+            Vec3d up0 = norm(rv->r);
+            rv->landed = false;
+            rv->r = up0 * (len(rv->r) + 200.0);
+            rv->throttle = 0.78;
+            rv->sas = SAS::Off;
+            for (int st = 0; st < 20; st++) {
+                ControlInput ci{};
+                ci.pitch = 1.0; // W key (PitchDown / forward cyclic)
+                rw.input = ci;
+                rw.update(0.05);
+            }
+            double noseDown = -dot(rv->q.rotate({0, 1, 0}), norm(rv->r));
+            std::fprintf(T.log, "air: rotorcraft forward pitch (W): noseDown %.3f -> %s\n", noseDown, noseDown > 0.02 ? "ok" : "FAIL");
+        }
         T.tf = 0;
         T.frames = 0;
         return true;
@@ -4594,12 +4666,19 @@ bool ctrlTestStep(App& app) {
 bool designTestStep(App& app) {
     World& W = app.world;
     struct D { const char* craft; const char* body; double lat, lon; };
-    static const D L[] = {{"Kestrel Helicopter", "Earth", 0, 0},   {"Mars Helicopter", "Mars", 18.4, 77.5}, {"Titan Rotorcraft", "Titan", -10.3, 167.6},
-                          {"Swift Jet Trainer", "Earth", 0, 0},    {"Lunar Rover", "Moon", 26.13, 3.63},   {"Mars Rover", "Mars", 18.4, 77.5}};
+    static const D L[] = {{"Kestrel Helicopter", "Earth", 0, 0},       {"Mars Helicopter", "Mars", 18.4, 77.5},
+                          {"Titan Rotorcraft", "Titan", -10.3, 167.6}, {"Swift Jet Trainer", "Earth", 0, 0},
+                          {"Lunar Rover", "Moon", 26.13, 3.63},        {"Mars Rover", "Mars", 18.4, 77.5},
+                          {"Boeing 787-9 Dreamliner", "Earth", 0, 0},  {"Airbus A350-900", "Earth", 0, 0},
+                          {"Airbus A320neo", "Earth", 0, 0}};
     const int n = sizeof L / sizeof L[0];
     const int per = 40;
     int ci = T.frames / per, k = T.frames % per;
     static double tWait = 0;
+    if (T.frames == 1) {
+        gfx::setCraftTextures(true, 1);
+        app.craftTextures = true;
+    }
     if (ci < n) {
         const D& d = L[ci];
         if (k == 1) {
@@ -4628,7 +4707,7 @@ bool designTestStep(App& app) {
         if (std::string(L[ci].craft) == "Mars Helicopter") size = 0.8;
         const double yaws[3] = {0.7, 2.3, 4.1};
         for (int vw = 0; vw < 3; vw++) {
-            if (k == 6 + vw * 10) flightDebugView(yaws[vw], vw == 1 ? 0.08 : 0.3, size * 1.9 + 1.5, Vec3d{});
+            if (k == 6 + vw * 10) flightDebugView(yaws[vw], vw == 1 ? 0.08 : 0.28, size * 1.45 + 1.5, Vec3d{});
             if (k == 14 + vw * 10) {
                 char name[64];
                 std::snprintf(name, sizeof name, "28_%d_%c.png", ci, 'a' + vw);

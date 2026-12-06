@@ -339,188 +339,300 @@ std::vector<Craft> builtinCrafts() {
     };
     const Rgba8 glass{46, 70, 98, 255}, dark{30, 32, 36, 255}, metal{150, 154, 160, 255};
     {
-        // electric coaxial helicopter after the Kamov Ka-226: a rounded, fully glazed cabin pod, coaxial
-        // rotors on a short mast (no tail rotor), twin tail booms with a stabiliser and two fins, fixed
-        // four-wheel gear. 1.6 t (hover needs about 310 kW of the 420 kW). +Z up, nose toward +Y
+        // Electric coaxial utility helicopter after Kamov Ka-226T: two-tone rescue orange & white cabin with
+        // panoramic glazed nose (visible twin crew seats & instrument console), twin turboshaft intakes/exhausts
+        // in upper cowling, coaxial 3-blade rotor with swashplate, tapered twin tail booms with endplate fins,
+        // sponsons and quadricycle oleo landing gear. ~1.6 t. +Z up, nose toward +Y.
         Craft c;
         c.name = "Kestrel Helicopter";
-        const Rgba8 body{214, 120, 36, 255}, light{236, 238, 240, 255};
-        c.comps.push_back(loft("Cabin", {1.7, 1.75, 3.5}, {0, 0.35, 1.25}, FWD_Y, 0.42, 0.28, 0.6, 0.12, 0.85, 0.4, 330, body));
+        const Rgba8 orange{222, 92, 28, 255}, white{240, 242, 245, 255}, trim{36, 42, 52, 255}, beacon{224, 38, 38, 255};
+        // Main fuselage cabin pod & contrasting lower rescue-orange belly band
+        c.comps.push_back(loft("Cabin", {1.76, 1.78, 3.65}, {0, 0.30, 1.26}, FWD_Y, 0.40, 0.28, 0.58, 0.10, 0.84, 0.42, 310, white));
+        c.comps.push_back(loft("Cabin lower fairing", {1.79, 0.72, 3.45}, {0, 0.32, 0.80}, FWD_Y, 0.40, 0.30, 0.55, 0.08, 0.85, 0.46, 30, orange));
+        // Panoramic glazed cockpit nose with frame arches & visible dual seats/instrument console
         {
-            Component gl = loft("Glazed nose", {1.6, 1.55, 1.7}, {0, 1.33, 1.33}, FWD_Y, 0.6, 0.05, 1.0, 0, 0.9, 0.3, 30, glass);
-            gl.material = MAT_GLASS; // (glass: see-through, reflecting)
+            Component gl = loft("Glazed nose", {1.66, 1.50, 1.85}, {0, 1.28, 1.34}, FWD_Y, 0.62, 0.06, 0.96, 0.0, 0.88, 0.32, 28, glass);
+            gl.material = MAT_GLASS;
             c.comps.push_back(gl);
+            // Center windscreen divider & side window frame bars
+            c.comps.push_back(box("Windscreen center post", {0.045, 0.95, 0.045}, {0, 1.84, 1.62}, 0.5, trim));
+            for (int side = -1; side <= 1; side += 2) {
+                Component post = box("Canopy side frame", {0.045, 0.85, 0.045}, {side * 0.72, 1.48, 1.65}, 0.5, trim);
+                post.rotDeg = {0, 0, side * 12.0};
+                c.comps.push_back(post);
+                // Side passenger door windows & boarding step bar
+                Component sw = box("Cabin side window", {0.03, 0.88, 0.54}, {side * 0.88, 0.05, 1.38}, 1, glass);
+                sw.material = MAT_GLASS;
+                c.comps.push_back(sw);
+                c.comps.push_back(cyl("Boarding step", 0.02, 0.02, 1.05, {side * 0.94, 0.25, 0.52}, {90, 0, 0}, 2, metal));
+                // Crew seats inside glazed nose
+                c.comps.push_back(box("Pilot seat", {0.38, 0.40, 0.56}, {side * 0.34, 1.15, 1.18}, 2, trim));
+                c.comps.push_back(ell("Pilot helmet", {0.11, 0.12, 0.12}, {side * 0.34, 1.18, 1.56}, {}, 0.2, white));
+            }
+            c.comps.push_back(box("Instrument panel", {1.10, 0.36, 0.24}, {0, 1.68, 1.14}, 4, trim));
         }
-        c.comps.push_back(loft("Engine and gearbox fairing", {1.05, 0.7, 2.7}, {0, -0.3, 2.05}, FWD_Y, 0.38, 0.42, 0.35, 0.1, 0.7, 0.5, 110, light));
+        // Upper twin-turboshaft engine & main gearbox cowling with side intakes and angled exhaust ducts
+        c.comps.push_back(loft("Engine and gearbox fairing", {1.12, 0.74, 2.85}, {0, -0.30, 2.12}, FWD_Y, 0.36, 0.42, 0.36, 0.08, 0.72, 0.50, 95, orange));
         for (int side = -1; side <= 1; side += 2) {
-            c.comps.push_back(loft(side < 0 ? "Left tail boom" : "Right tail boom", {0.24, 0.27, 3.9}, {side * 0.5, -2.75, 1.78}, {90, 0, 180 + side * 4.0},
-                                   0.06, 0.55, 0.55, 0.2, 1.0, 0.3, 30, body));
-            Component fin = panel(side < 0 ? "Left fin" : "Right fin", {1.05, 0.72, 0.07}, 0.7, -18, {side * 0.64, -4.62, 2.28}, {0, -90, 0}, 6, body);
+            c.comps.push_back(loft("Intake nacelle", {0.34, 0.34, 0.85}, {side * 0.46, 0.48, 2.12}, FWD_Y, 0.15, 0.50, 0.4, 0, 0.9, 0.4, 6, white));
+            c.comps.push_back(cyl("Intake grille", 0.14, 0.14, 0.04, {side * 0.46, 0.90, 2.12}, {90, 0, 0}, 0.5, dark));
+            c.comps.push_back(cyl("Turbine exhaust", 0.11, 0.13, 0.36, {side * 0.44, -1.35, 2.08}, {90, 0, side * -28.0}, 2, metal));
+        }
+        c.comps.push_back(cyl("Pitot probe", 0.012, 0.008, 0.45, {0, 2.25, 1.02}, {90, 0, 0}, 0.2, metal));
+        c.comps.push_back(ell("Anti-collision beacon", {0.06, 0.06, 0.07}, {0, -1.35, 2.48}, {}, 0.2, beacon));
+        // Tapered twin tail booms, horizontal stabilizer with endplate fins (Kamov signature)
+        for (int side = -1; side <= 1; side += 2) {
+            c.comps.push_back(loft(side > 0 ? "Right tail boom" : "Left tail boom", {0.25, 0.28, 3.95}, {side * 0.52, -2.75, 1.82},
+                                   {90, 0, 180 + side * 4.0}, 0.06, 0.55, 0.52, 0.18, 1.0, 0.3, 28, white));
+            c.comps.push_back(loft("Tail boom stripe", {0.26, 0.10, 3.55}, {side * 0.52, -2.75, 1.82}, {90, 0, 180 + side * 4.0},
+                                   0.06, 0.55, 0.52, 0.18, 1.0, 0.3, 1, orange));
+            Component fin = panel(side > 0 ? "Right fin" : "Left fin", {1.25, 0.78, 0.07}, 0.65, -20, {side * 0.70, -4.64, 2.02}, {0, -90, 0}, 6, orange);
             c.comps.push_back(fin);
         }
-        c.comps.push_back(panel("Stabiliser", {1.9, 0.62, 0.07}, 1.0, 0, {0, -4.6, 1.78}, {}, 12, light));
+        c.comps.push_back(panel("Stabiliser", {1.95, 0.64, 0.07}, 1.0, 0, {0, -4.62, 1.80}, {}, 12, white));
         Component cock = part(Func::Command, "capsule1");
         cock.name = "Flight computer";
         cock.dims = {0.4, 0.4, 0.5};
-        cock.pos = {0, 0.6, 1.0};
+        cock.pos = {0, 0.55, 1.0};
         cock.massOverride = 60;
         c.comps.push_back(cock);
         Component bat = part(Func::Battery, "bat_l");
         for (int k = 0; k < 4; k++) {
             Component b = bat;
-            b.pos = {k < 2 ? -0.45 : 0.45, k % 2 ? -0.6 : 0.2, 0.75};
+            b.pos = {k < 2 ? -0.45 : 0.45, k % 2 ? -0.6 : 0.2, 0.78};
             c.comps.push_back(b);
         }
         Component rot = part(Func::Rotor, "rotor_coax");
-        rot.pos = {0, 0, 2.05 + rot.dims.z / 2};
+        rot.dims = {0.075, 0.075, 0.96};
+        rot.pos = {0, 0, 2.22 + rot.dims.z / 2};
         c.comps.push_back(rot);
-        // quadricycle gear (fixed on the real one; here it can also fold): struts straight down
+        // Quadricycle oleo gear with streamlined main wheel sponsons
         Component g = part(Func::Wheel, "wheel");
-        g.dims = {0.05, 0.05, 0.42};
+        g.dims = {0.06, 0.06, 0.44};
         g.massOverride = 24;
-        const Vec3d wheels[4] = {{-0.62, 1.15, 0.0}, {0.62, 1.15, 0.0}, {-0.95, -0.55, 0.0}, {0.95, -0.55, 0.0}};
+        const Vec3d wheels[4] = {{-0.64, 1.18, 0.0}, {0.64, 1.18, 0.0}, {-1.02, -0.55, 0.0}, {1.02, -0.55, 0.0}};
         for (const Vec3d& w : wheels) {
             Component k = g;
-            k.pos = {w.x, w.y, 0.35 + 0.21}; // the tyre (0.35 m radius) on the ground
+            k.pos = {w.x, w.y, 0.35 + 0.22};
             k.name = w.y > 0 ? "Front wheel" : "Main wheel";
             c.comps.push_back(k);
         }
-        for (int side = -1; side <= 1; side += 2) // (the main wheels stand outside the cabin: their sponsons)
-            c.comps.push_back(box("Main gear sponson", {0.5, 0.16, 0.09}, {side * 0.74, -0.55, 0.76}, 6, body));
+        for (int side = -1; side <= 1; side += 2)
+            c.comps.push_back(loft("Main gear sponson", {0.58, 0.22, 0.42}, {side * 0.78, -0.55, 0.78}, FWD_Y, 0.3, 0.3, 0.5, 0, 0.7, 0.4, 6, orange));
         out.push_back(c);
     }
     {
-        // Mars helicopter after Ingenuity, 1.8 kg: a 14 x 16 x 20 cm fuselage hung below coaxial 1.2 m rotors,
-        // the solar panel on top of the mast, four carbon legs 38 cm long. About 120 W to hover at Jezero
+        // NASA Ingenuity Mars Helicopter (1.8 kg): compact gold Kapton MLI insulated fuselage (13.6 x 16.3 x 19.5 cm)
+        // with bottom optics plate (navigation camera, RTE color camera, laser altimeter), slender carbon mast,
+        // coaxial 1.21 m tapered carbon rotors with swashplate, top rectangular solar array (42.5 x 16.5 cm) &
+        // UHF patch antenna, and four slender carbon-composite legs with small foot tips (no oversized pads).
         Craft c;
         c.name = "Mars Helicopter";
-        const Rgba8 foil{196, 160, 92, 255};
-        c.comps.push_back(box("Fuselage", {0.136, 0.163, 0.195}, {0, 0, 0.2}, 0.5, foil));
+        const Rgba8 goldFoil{226, 178, 52, 255}, carbon{38, 40, 46, 255}, whiteTrim{234, 236, 240, 255};
+        // Gold Kapton MLI fuselage box + bottom optical sensor deck
+        Component fus = box("Fuselage MLI", {0.136, 0.163, 0.195}, {0, 0, 0.225}, 0.42, goldFoil);
+        fus.material = MAT_GOLD_MLI;
+        c.comps.push_back(fus);
+        c.comps.push_back(box("Bottom optics deck", {0.128, 0.152, 0.014}, {0, 0, 0.123}, 0.03, carbon));
+        c.comps.push_back(cyl("Navigation camera lens", 0.014, 0.012, 0.012, {0, 0.035, 0.114}, {}, 0.01, dark));
+        c.comps.push_back(cyl("Laser altimeter", 0.011, 0.011, 0.012, {0, -0.035, 0.114}, {}, 0.01, metal));
+        c.comps.push_back(cyl("Color camera (RTE)", 0.012, 0.010, 0.018, {0, 0.084, 0.155}, {72, 0, 0}, 0.01, dark));
+        // Upper structural collar & flight computer inside MLI box
+        c.comps.push_back(cyl("Mast collar", 0.032, 0.024, 0.030, {0, 0, 0.335}, {}, 0.02, metal));
         Component cpu = part(Func::Command, "probe_s");
         cpu.name = "Flight computer";
         cpu.dims = {0.05, 0.05, 0.05};
-        cpu.pos = {0, 0, 0.2};
-        cpu.massOverride = 0.2;
+        cpu.pos = {0, 0, 0.225};
+        cpu.massOverride = 0.22;
         c.comps.push_back(cpu);
-        c.comps.push_back(cyl("Mast", 0.012, 0.01, 0.36, {0, 0, 0.47}, {}, 0.05, dark));
+        // Slender carbon-composite mast carrying coaxial 1.21 m rotors and top solar panel
+        Component mast = cyl("Mast", 0.011, 0.009, 0.36, {0, 0, 0.50}, {}, 0.04, carbon);
+        mast.material = 3;
+        c.comps.push_back(mast);
+        Component rot = part(Func::Rotor, "rotor_mars");
+        rot.dims = {0.015, 0.015, 0.24};
+        rot.pos = {0, 0, 0.47};
+        c.comps.push_back(rot);
+        // Top rectangular solar array (42.5 x 16.5 cm, real Ingenuity dimensions) + aluminum rim + UHF antenna
         Component sol = part(Func::Solar, "solar_s");
         sol.name = "Solar panel";
-        sol.dims = {0.18, 0.01, 0.10};
+        sol.dims = {0.425, 0.008, 0.165};
         sol.rotDeg = {90, 0, 0};
-        sol.pos = {0, 0, 0.66};
-        sol.massOverride = 0.05;
+        sol.pos = {0, 0, 0.675};
+        sol.massOverride = 0.07;
         c.comps.push_back(sol);
-        Component rot = part(Func::Rotor, "rotor_mars");
-        rot.pos = {0, 0, 0.3 + rot.dims.z / 2};
-        c.comps.push_back(rot);
+        c.comps.push_back(box("Solar frame", {0.435, 0.175, 0.006}, {0, 0, 0.671}, 0.015, whiteTrim));
+        c.comps.push_back(cyl("UHF antenna", 0.004, 0.003, 0.065, {0, 0, 0.712}, {}, 0.005, whiteTrim));
+        // Four slender splayed carbon-composite legs (38.4 cm) with hinge brackets at fuselage bottom corners
+        for (int k = 0; k < 4; k++) {
+            double a = (k * 90.0 + 45.0) * DEG;
+            Component br = box("Leg hinge bracket", {0.022, 0.022, 0.018}, {std::cos(a) * 0.082, std::sin(a) * 0.082, 0.145}, 0.005, metal);
+            c.comps.push_back(br);
+        }
         Component leg = part(Func::Legs, "legs");
-        leg.dims = {0.008, 0.008, 0.38};
-        leg.pos = {0.148, 0, 0.12};
-        leg.rotDeg = {0, -25, 0}; // (from the fuselage's lower edge out and down)
+        leg.dims = {0.007, 0.007, 0.384};
+        leg.pos = {0.165, 0, 0.135};
+        leg.rotDeg = {0, -28, 45};
         leg.symmetry = 4;
-        leg.massOverride = 0.05;
-        leg.color = dark;
+        leg.massOverride = 0.04;
+        leg.color = carbon;
+        leg.material = 3;
         c.comps.push_back(leg);
         out.push_back(c);
     }
     {
-        // Titan rotorcraft after Dragonfly, about 0.5 t: an elongated lander body on two skids, four arms
-        // with coaxial rotor pairs (eight rotors), the RTG at the back, a dish antenna on the top deck
+        // NASA Dragonfly Titan Rotorcraft (JHU/APL design, ~550 kg): insulated cream-white & dark-graphite
+        // streamlined lander aeroshell, angled forward camera & LED light pod, ventral DrACO drill & air intake,
+        // rear inclined finned MMRTG with cooling ducts, deployable top high-gain parabolic dish antenna,
+        // four aerodynamic sting arms carrying four coaxial pairs of 3-blade 1.35 m rotors (8 rotors total),
+        // and curved dual landing skids with angled damper struts. +Z up, nose toward +Y.
         Craft c;
         c.name = "Titan Rotorcraft";
-        const Rgba8 body{222, 216, 202, 255};
-        c.comps.push_back(loft("Lander body", {1.35, 0.78, 2.4}, {0, 0, 0.95}, FWD_Y, 0.12, 0.12, 0.75, 0, 1.0, 0.85, 210, body));
-        c.comps.push_back(box("Top deck", {1.5, 2.45, 0.06}, {0, 0, 1.35}, 15, metal));
+        const Rgba8 cream{232, 226, 212, 255}, graphite{54, 58, 66, 255}, alu{178, 184, 192, 255}, goldFoil{224, 176, 52, 255};
+        // Main insulated lander body (Solimide thermal shell) + lower graphite thermal belly + side instrument bays
+        c.comps.push_back(loft("Lander body", {1.48, 0.86, 2.75}, {0, 0.05, 0.92}, FWD_Y, 0.24, 0.18, 0.72, 0.05, 0.85, 0.76, 175, cream));
+        c.comps.push_back(loft("Belly thermal shell", {1.38, 0.34, 2.40}, {0, 0.05, 0.56}, FWD_Y, 0.22, 0.18, 0.74, 0, 0.9, 0.82, 25, graphite));
+        c.comps.push_back(box("Top deck", {1.36, 2.15, 0.06}, {0, 0.0, 1.34}, 18, alu));
+        // Forward angled science camera & LED floodlight visor pod
+        c.comps.push_back(box("Forward camera pod", {0.52, 0.30, 0.24}, {0, 1.36, 0.96}, 5, graphite));
+        for (int side = -1; side <= 1; side += 2) {
+            c.comps.push_back(cyl("Forward camera lens", 0.055, 0.048, 0.06, {side * 0.13, 1.50, 0.98}, {90, 0, 0}, 0.5, dark));
+            // Ventral DrACO pneumatic sampling drills beside skids
+            c.comps.push_back(cyl("DrACO sampling drill", 0.045, 0.040, 0.38, {side * 0.64, 0.35, 0.44}, {0, side * 12.0, 0}, 3, alu));
+        }
+        // Rear inclined MMRTG (white 8-fin RTG) + aft radiator shroud & twin gold heat-transfer ducts
+        Component rtg = part(Func::RTG, "rtg");
+        rtg.name = "MMRTG";
+        rtg.dims = {0.26, 0.26, 1.08};
+        rtg.pos = {0, -1.52, 1.12};
+        rtg.rotDeg = {58, 0, 0};
+        c.comps.push_back(rtg);
+        c.comps.push_back(box("RTG mounting frame", {0.68, 0.42, 0.34}, {0, -1.18, 0.95}, 10, graphite));
+        for (int side = -1; side <= 1; side += 2) {
+            Component pipe = cyl("Thermal loop duct", 0.032, 0.032, 0.72, {side * 0.28, -1.16, 1.20}, {65, 0, 0}, 1, goldFoil);
+            pipe.material = MAT_GOLD_MLI;
+            c.comps.push_back(pipe);
+        }
+        // Deployable top-deck High-Gain Parabolic Dish Antenna (Direct-to-Earth DSN) + medium-gain antenna
+        c.comps.push_back(cyl("Dish gimbal post", 0.045, 0.040, 0.24, {0, 0.18, 1.46}, {}, 2, alu));
+        c.comps.push_back(cyl("High-Gain Dish", 0.56, 0.56, 0.32, {0, 0.22, 1.72}, {-26, 0, 0}, 8, cream));
+        c.comps.push_back(cyl("Medium-gain antenna", 0.08, 0.06, 0.28, {-0.44, 0.68, 1.48}, {}, 2, alu));
+        // Avionics & 134 Ah lithium-ion battery inside body
         Component cpu = part(Func::Command, "probe_ring");
         cpu.name = "Flight computer";
-        cpu.dims = {0.4, 0.4, 0.2};
-        cpu.pos = {0, 0.4, 1.0};
+        cpu.dims = {0.42, 0.42, 0.22};
+        cpu.pos = {0, 0.35, 0.95};
         cpu.massOverride = 25;
         c.comps.push_back(cpu);
-        Component rtg = part(Func::RTG, "rtg");
-        rtg.pos = {0, -1.35, 1.05};
-        rtg.rotDeg = {60, 0, 0};
-        c.comps.push_back(rtg);
         Component bat = part(Func::Battery, "bat_l");
-        bat.pos = {0, 0.2, 0.9};
+        bat.pos = {0, 0.10, 0.88};
         c.comps.push_back(bat);
-        c.comps.push_back(cyl("Dish antenna", 0.05, 0.42, 0.1, {0, 0.35, 1.45}, {-20, 0, 0}, 6, metal));
-        Component arm = makeComponent(Func::Structure);
-        arm.name = "Rotor arm";
-        arm.shape = Shape::Cylinder;
-        arm.dims = {0.06, 0.05, 1.3};
-        arm.rotDeg = {0, 90, 45};
-        arm.pos = {0.75 * 0.7071, 0.75 * 0.7071, 1.3};
-        arm.symmetry = 4;
-        arm.massOverride = 3;
-        arm.color = metal;
-        c.comps.push_back(arm);
-        Component rot = part(Func::Rotor, "rotor_titan");
-        rot.pos = {1.3 * 0.7071, 1.3 * 0.7071, 1.3 + rot.dims.z / 2};
-        rot.symmetry = 4;
-        c.comps.push_back(rot);
-        // two long skids under the body (legs that never fold)
+        // Four sleek aerodynamic sting arms carrying four coaxial pairs of 3-blade rotors (8 rotors total)
+        const double armAngs[4] = {42, 138, 222, 318};
+        for (int aIdx = 0; aIdx < 4; aIdx++) {
+            double rad = armAngs[aIdx] * DEG;
+            double sx = std::cos(rad), sy = std::sin(rad);
+            Component arm = box("Rotor sting arm", {1.15, 0.15, 0.11}, {sx * 0.92, sy * 0.92, 1.24}, 4.5, graphite);
+            arm.rotDeg = {0, 0, armAngs[aIdx]};
+            arm.material = 3;
+            c.comps.push_back(arm);
+            Component br = cyl("Arm brace strut", 0.028, 0.026, 0.92, {sx * 0.86, sy * 0.86, 0.98}, {0, 62, armAngs[aIdx]}, 1.5, alu);
+            c.comps.push_back(br);
+            Component rot = part(Func::Rotor, "rotor_titan");
+            rot.dims = {0.075, 0.075, 0.34};
+            rot.pos = {sx * 1.46, sy * 1.46, 1.38};
+            c.comps.push_back(rot);
+        }
+        // Dual curved landing skids (upturned ski tips fore & aft seamlessly joined to skid tube + angled damper struts + crossbars)
         for (int side = -1; side <= 1; side += 2) {
-            c.comps.push_back(cyl(side < 0 ? "Left skid" : "Right skid", 0.045, 0.045, 2.6, {side * 0.6, 0, 0.05}, {90, 0, 0}, 8, metal));
+            c.comps.push_back(cyl(side > 0 ? "Right skid" : "Left skid", 0.048, 0.048, 2.65, {side * 0.82, 0.0, 0.05}, {90, 0, 0}, 8, alu));
+            // Upturned curved skid tips seamlessly joined at y = +-1.325
+            c.comps.push_back(cyl("Skid front tip", 0.036, 0.047, 0.34, {side * 0.82, 1.46, 0.125}, {118, 0, 0}, 1, alu));
+            c.comps.push_back(cyl("Skid rear tip", 0.047, 0.036, 0.28, {side * 0.82, -1.44, 0.112}, {62, 0, 0}, 1, alu));
             for (int e = -1; e <= 1; e += 2) {
                 Component s2 = part(Func::Legs, "legs");
                 s2.name = "Skid strut";
-                s2.dims = {0.04, 0.04, 0.62};
-                s2.pos = {side * 0.6, e * 0.85, 0.34};
+                s2.dims = {0.036, 0.036, 0.66};
+                s2.pos = {side * 0.72, e * 0.82, 0.36};
+                s2.rotDeg = {0, side * 16.0, 0};
                 s2.massOverride = 3;
-                s2.color = metal;
+                s2.color = alu;
                 c.comps.push_back(s2);
             }
         }
+        for (int e = -1; e <= 1; e += 2)
+            c.comps.push_back(cyl("Skid cross brace", 0.028, 0.028, 1.54, {0, e * 0.82, 0.18}, {0, 90, 0}, 2, graphite));
         out.push_back(c);
     }
     {
-        // advanced jet trainer after the BAE Hawk T.1: 11.6 m long, 9.4 m span (16.7 m2 swept, tapered, low
-        // wing with 2 degrees of dihedral), a swept all-moving tailplane with 10 degrees of dihedral, one swept
-        // fin, tandem canopy, intakes at the wing roots and a 27 kN turbofan in the tail. The tricycle gear
-        // folds (G): the main wheels inward into the wing roots, the nose wheel forward
+        // Advanced jet trainer after BAE Hawk T.2 / Red Arrows: 11.6 m long, 9.4 m span, swept low wing with
+        // 2 deg dihedral and double-slotted flaps, swept tailplane, tandem bubble canopy with metal frame arches
+        // & twin ejection seats/HUD, side intakes with splitter plates, ventral fins, flap track canoes,
+        // wingtip navigation lights, pitot probe and oleo tricycle gear.
         Craft c;
         c.name = "Swift Jet Trainer";
-        const Rgba8 red{196, 24, 46, 255}, white{236, 238, 242, 255};
-        c.comps.push_back(loft("Fuselage", {1.24, 1.5, 11.5}, {0, 0.02, 0.25}, {}, 0.34, 0.42, 0.4, 0.22, 0.12, 0.3, 1210, red));
-        c.comps.push_back(loft("Radome", {0.5, 0.52, 1.1}, {0, 0.1, 5.47}, {}, 0.6, 0.04, 1.0, 0, 0.1, 0, 40, white));
+        const Rgba8 red{196, 22, 42, 255}, white{240, 242, 246, 255}, navy{24, 42, 82, 255}, navRed{220, 32, 32, 255}, navGrn{32, 210, 82, 255};
+        c.comps.push_back(loft("Hawk Fuselage", {1.26, 1.52, 11.5}, {0, 0.02, 0.25}, {}, 0.34, 0.42, 0.40, 0.22, 0.12, 0.30, 1200, red));
+        c.comps.push_back(loft("Hawk Radome", {0.52, 0.54, 1.15}, {0, 0.09, 5.47}, {}, 0.60, 0.04, 1.0, 0, 0.10, 0, 38, white));
+        c.comps.push_back(cyl("Nose pitot probe", 0.016, 0.006, 0.72, {0, 0.09, 6.22}, {}, 1, metal));
+        // Classic Red Arrows white-and-navy side cheatline accent along fuselage
+        for (int side = -1; side <= 1; side += 2)
+            c.comps.push_back(box("Fuselage stripe", {0.03, 0.10, 6.6}, {side * 0.62, 0.06, 0.3}, 0.5, white));
         {
-            Component cn = loft("Canopy", {0.74, 0.66, 3.3}, {0, 0.62, 2.95}, {}, 0.46, 0.44, 0.08, -0.2, 0.55, 0.1, 30, glass);
-            cn.material = MAT_GLASS; // (acrylic: the crew is seen through it)
+            Component cn = loft("Canopy", {0.76, 0.68, 3.35}, {0, 0.62, 2.95}, {}, 0.46, 0.44, 0.08, -0.20, 0.55, 0.10, 30, glass);
+            cn.material = MAT_GLASS;
             c.comps.push_back(cn);
-            // tandem crew under the canopy: ejection seats, helmets, the instrument coamings (the rear seat raised)
-            const Rgba8 seatC{46, 50, 56, 255}, helmet{232, 232, 226, 255}, visor{30, 30, 34, 255};
-            // (inside the canopy: a token mass, the cockpit's 320 kg holds them)
+            // Flush windscreen bow & middle canopy arch frame + front HUD glass
+            c.comps.push_back(ell("Windscreen bow", {0.34, 0.28, 0.035}, {0, 0.61, 3.68}, {14, 0, 0}, 2, dark));
+            c.comps.push_back(ell("Canopy center arch", {0.38, 0.34, 0.04}, {0, 0.62, 2.86}, {}, 2, red));
+            Component hud = box("HUD combiner", {0.15, 0.12, 0.01}, {0, 0.77, 3.64}, 0.1, Rgba8{70, 210, 130, 255});
+            hud.rotDeg = {-42, 0, 0};
+            hud.material = MAT_GLASS;
+            c.comps.push_back(hud);
+            const Rgba8 seatC{46, 50, 56, 255}, helmet{238, 238, 234, 255}, visor{26, 28, 34, 255};
             for (int s = 0; s < 2; s++) {
-                double z = s ? 2.35 : 3.3, yb = s ? 0.05 : 0.0;
-                c.comps.push_back(box("Ejection seat headrest", {0.26, 0.26, 0.08}, {0, 0.68 + yb, z - 0.27}, 0.1, seatC));
-                c.comps.push_back(ell("Pilot's shoulders", {0.17, 0.07, 0.11}, {0, 0.66 + yb, z - 0.14}, {}, 0.1, Rgba8{70, 82, 64, 255}));
-                c.comps.push_back(ell("Helmet", {0.11, 0.12, 0.13}, {0, 0.76 + yb, z - 0.13}, {}, 0.1, helmet));
-                c.comps.push_back(ell("Visor", {0.09, 0.045, 0.045}, {0, 0.75 + yb, z - 0.02}, {}, 0.1, visor));
-                c.comps.push_back(box("Instrument coaming", {0.3, 0.07, 0.14}, {0, 0.66 + yb, z + 0.36}, 0.1, seatC));
+                double z = s ? 2.35 : 3.30, yb = s ? 0.06 : 0.0;
+                c.comps.push_back(box("Ejection seat headrest", {0.26, 0.28, 0.09}, {0, 0.69 + yb, z - 0.27}, 0.1, seatC));
+                c.comps.push_back(ell("Pilot's shoulders", {0.17, 0.07, 0.11}, {0, 0.66 + yb, z - 0.14}, {}, 0.1, navy));
+                c.comps.push_back(ell("Helmet", {0.11, 0.12, 0.13}, {0, 0.77 + yb, z - 0.13}, {}, 0.1, helmet));
+                c.comps.push_back(ell("Visor", {0.09, 0.045, 0.045}, {0, 0.76 + yb, z - 0.02}, {}, 0.1, visor));
+                c.comps.push_back(box("Instrument coaming", {0.30, 0.08, 0.16}, {0, 0.66 + yb, z + 0.36}, 0.1, seatC));
             }
         }
-        c.comps.push_back(loft("Dorsal spine", {0.4, 0.4, 3.6}, {0, 0.6, -0.4}, {}, 0.25, 0.5, 0.2, -0.3, 0.6, 0.2, 0, red));
+        c.comps.push_back(loft("Hawk Dorsal spine", {0.42, 0.42, 3.65}, {0, 0.60, -0.40}, {}, 0.25, 0.50, 0.20, -0.30, 0.60, 0.20, 4, red));
+        c.comps.push_back(box("UHF blade antenna", {0.025, 0.30, 0.24}, {0, 0.94, 0.35}, 0.5, white));
         for (int side = -1; side <= 1; side += 2) {
-            c.comps.push_back(loft(side < 0 ? "Left intake" : "Right intake", {0.52, 0.78, 2.4}, {side * 0.64, 0.02, 1.05}, {}, 0.04, 0.6, 0.25, 0, 1.0, 0.45, 25, red));
-            c.comps.push_back(loft("Intake face", {0.42, 0.64, 0.06}, {side * 0.64, 0.02, 2.25}, {}, 0.3, 0.3, 1.0, 0, 1.0, 0.45, 1, dark));
+            c.comps.push_back(loft(side > 0 ? "Left intake" : "Right intake", {0.54, 0.80, 2.45}, {side * 0.65, 0.02, 1.05}, {},
+                                   0.04, 0.60, 0.25, 0, 1.0, 0.45, 24, red));
+            c.comps.push_back(loft("Intake face", {0.42, 0.64, 0.06}, {side * 0.65, 0.02, 2.27}, {}, 0.3, 0.3, 1.0, 0, 1.0, 0.45, 1, dark));
+            c.comps.push_back(box("Intake splitter plate", {0.025, 0.74, 0.48}, {side * 0.40, 0.02, 2.15}, 1, white));
             {
-                // double-slotted flaps inboard: 50 degrees at full (the Hawk's land setting; "quarter" = 12.5 degrees)
                 Component wg = panel(side < 0 ? "Left wing" : "Right wing", {4.7, 1.78, 0.18}, 0.36, 26, {side * 2.35, -0.38, -0.12},
                                      {-93, 0, side * 2.0}, 300, red);
                 wg.flap = 50;
                 c.comps.push_back(wg);
             }
+            // Under-wing flap track canoes (2 per wing) + wingtip fairing & navigation light (+X is port/red, -X is starboard/green)
+            for (int fc = 0; fc < 2; fc++) {
+                double fx = side * (1.75 + fc * 1.15), fz = -0.78 - fc * 0.45;
+                c.comps.push_back(loft("Flap track fairing", {0.14, 0.16, 0.95}, {fx, -0.49 + fc * 0.04, fz}, {}, 0.3, 0.5, 0.2, 0, 0.5, 0.2, 1, white));
+            }
+            c.comps.push_back(ell("Wingtip nav light", {0.06, 0.05, 0.14}, {side * 4.72, -0.22, -1.28}, {}, 0.2, side > 0 ? navRed : navGrn));
             c.comps.push_back(panel(side < 0 ? "Left tailplane" : "Right tailplane", {2.2, 0.95, 0.08}, 0.45, 30, {side * 1.1, 0.08, -4.75},
                                     {-90, 0, side * 10.0}, 40, white));
+            // Twin ventral stability strakes under aft fuselage
+            Component vf = box("Ventral fin", {0.04, 0.26, 1.25}, {side * 0.26, -0.48, -3.55}, 2, white);
+            vf.rotDeg = {0, 0, side * -18.0};
+            c.comps.push_back(vf);
         }
-        c.comps.push_back(seatRoot(panel("Fin and rudder", {2.0, 1.45, 0.1}, 0.45, 40, {0, 1.55, -4.5}, {-90, 0, -90}, 50, red), c.comps, true));
+        c.comps.push_back(seatRoot(panel("Fin and rudder", {2.0, 1.45, 0.10}, 0.45, 40, {0, 1.55, -4.5}, {-90, 0, -90}, 50, red), c.comps, true));
+        c.comps.push_back(box("Fin tip cap", {0.11, 0.16, 0.72}, {0, 2.58, -5.05}, 1, navy));
         Component cock = part(Func::Command, "capsule1");
         cock.name = "Cockpit";
         cock.dims = {0.55, 0.45, 1.6};
         cock.pos = {0, 0.1, 3.0};
         cock.massOverride = 320;
-        cock.color = Rgba8{52, 56, 62, 255}; // (the cockpit tub, seen through the canopy)
+        cock.color = Rgba8{52, 56, 62, 255};
         c.comps.push_back(cock);
         Component jet = part(Func::Jet, "jet_tf27");
         jet.pos = {0, 0, -3.6};
@@ -535,65 +647,111 @@ std::vector<Craft> builtinCrafts() {
         Component bat = part(Func::Battery, "bat_s");
         bat.pos = {0, -0.2, 2.0};
         c.comps.push_back(bat);
-        // tricycle gear: short struts down (-Y) from the fuselage (nose) and from the underside of the wing
-        // (main wheels, just behind the centre of mass); the jet stands level
         Component g = part(Func::Wheel, "wheel");
         g.rotDeg = {-90, 0, 0};
-        g.dims.z = 0.77;
+        g.dims = {0.075, 0.075, 0.77};
         g.pos = {0, -0.55 - g.dims.z / 2, 3.6};
         g.name = "Nose gear";
         c.comps.push_back(g);
         for (int side = -1; side <= 1; side += 2) {
             Component m = g;
             m.name = "Main gear";
-            m.dims.z = 0.85;
+            m.dims = {0.085, 0.085, 0.85};
             m.pos = {side * 1.55, -0.47 - m.dims.z / 2, -0.9};
             c.comps.push_back(m);
         }
         out.push_back(c);
     }
     {
-        // lunar rover after the Apollo Lunar Roving Vehicle: 3.0 m long, 2.3 m wheelbase, 1.8 m track, four
-        // 81 cm wire-mesh wheels each with a 190 W hub motor (13 km/h at the most), two seats, the dish
-        // antenna on its mast, the TV camera in front. Starts at Hadley-Apennine (Apollo 15) - "Start on: Moon"
+        // Apollo Lunar Roving Vehicle (LRV, Apollo 15-17): 3.1 m long, 2.3 m wheelbase, 1.8 m track, ~210 kg dry.
+        // Tubular aluminum folding truss chassis, gold Kapton MLI forward battery/avionics bay with silver louvers,
+        // iconic red-orange curved fiberglass dust fenders, double-wishbone suspension arms, four 81.8 cm zinc-wire
+        // mesh wheels with titanium chevron treads and gold hubcaps, twin tubular folding seats with safety belts,
+        // central T-handle hand controller & navigation console, umbrella-style gold wire-mesh high-gain dish antenna,
+        // pan/tilt TV camera on mast, low-gain whip antenna, and aft scientific pallet with lunar tools.
         Craft c;
         c.name = "Lunar Rover";
-        const Rgba8 alu{196, 198, 202, 255}, seat{88, 96, 110, 255}, fender{70, 76, 86, 255};
-        c.comps.push_back(box("Chassis", {1.25, 0.12, 3.0}, {0, 0.55, 0}, 60, alu));
-        c.comps.push_back(box("Floor panel", {1.15, 0.03, 1.4}, {0, 0.62, -0.2}, 8, alu));
-        for (int side = -1; side <= 1; side += 2) {
-            c.comps.push_back(box("Seat", {0.5, 0.06, 0.55}, {side * 0.3, 0.78, -0.35}, 4, seat));
-            c.comps.push_back(box("Seat frame", {0.44, 0.13, 0.5}, {side * 0.3, 0.69, -0.35}, 1, alu));
-            c.comps.push_back(box("Seat back", {0.5, 0.55, 0.05}, {side * 0.3, 1.05, -0.65}, 3, seat));
-            for (int e = -1; e <= 1; e += 2) {
-                c.comps.push_back(box("Fender", {0.42, 0.04, 0.95}, {side * 0.865, 0.98, e * 1.15}, 1, fender));
-                c.comps.push_back(box("Fender bracket", {0.05, 0.38, 0.3}, {side * 0.645, 0.795, e * 1.15}, 0.5, alu));
-                c.comps.push_back(box("Suspension arm", {0.34, 0.06, 0.1}, {side * 0.77, 0.58, e * 1.15}, 2, alu));
-            }
-        }
-        c.comps.push_back(box("Control console", {0.22, 0.42, 0.14}, {0, 0.98, 0.25}, 6, metal));
-        c.comps.push_back(box("Console post", {0.08, 0.15, 0.08}, {0, 0.7, 0.25}, 0.5, alu));
-        Component cpu = part(Func::Command, "probe_s");
-        cpu.name = "Drive control electronics";
-        cpu.dims = {0.4, 0.15, 0.3};
-        cpu.pos = {0, 0.7, 0.95};
-        cpu.massOverride = 12;
-        c.comps.push_back(cpu);
+        const Rgba8 alu{204, 208, 214, 255}, fenderCol{188, 72, 38, 255}, goldFoil{232, 182, 54, 255},
+            silverFoil{224, 230, 238, 255}, seatMesh{92, 98, 108, 255}, cream{226, 224, 214, 255};
+        // Tubular aluminum folding truss chassis + center floor deck & footrests
+        Component ch = box("Chassis truss", {1.16, 0.14, 2.86}, {0, 0.50, 0.0}, 42, alu);
+        ch.shape = Shape::Truss;
+        c.comps.push_back(ch);
+        c.comps.push_back(box("Floor deck", {1.14, 0.03, 1.32}, {0, 0.58, -0.10}, 10, alu));
+        c.comps.push_back(box("Footrest panel", {1.08, 0.03, 0.36}, {0, 0.59, 0.62}, 3, alu));
+        // Forward chassis bay wrapped in Gold Kapton MLI + dual silver-zinc batteries & thermal dust covers
+        Component fwdBay = box("Forward avionics bay MLI", {1.06, 0.34, 0.72}, {0, 0.74, 1.06}, 16, goldFoil);
+        fwdBay.material = MAT_GOLD_MLI;
+        c.comps.push_back(fwdBay);
+        Component lcru = box("LCRU relay unit MLI", {0.42, 0.26, 0.34}, {-0.30, 0.96, 1.24}, 6, silverFoil);
+        lcru.material = MAT_SILVER_MLI;
+        c.comps.push_back(lcru);
         Component bat = part(Func::Battery, "bat_s");
         for (int k = 0; k < 2; k++) {
             Component b = bat;
             b.name = "Silver-zinc battery";
-            b.pos = {k ? 0.3 : -0.3, 0.72, 1.25};
+            b.dims = {0.34, 0.24, 0.42};
+            b.pos = {k ? 0.28 : -0.28, 0.72, 1.18};
             b.massOverride = 27;
+            b.color = goldFoil;
+            b.material = MAT_GOLD_MLI;
             c.comps.push_back(b);
         }
-        c.comps.push_back(cyl("Antenna mast", 0.015, 0.015, 0.85, {0.42, 1.05, 1.05}, {-90, 0, 0}, 2, metal));
-        c.comps.push_back(cyl("High-gain dish", 0.04, 0.45, 0.22, {0.42, 1.55, 1.05}, {-90, 0, 0}, 4, alu));
-        c.comps.push_back(cyl("Low-gain antenna", 0.025, 0.025, 0.6, {-0.42, 1.0, 1.05}, {-90, 0, 0}, 1, metal));
-        c.comps.push_back(box("TV camera", {0.16, 0.14, 0.26}, {-0.25, 1.05, 1.38}, 6, dark));
-        c.comps.push_back(cyl("Camera post", 0.02, 0.02, 0.39, {-0.25, 0.79, 1.38}, {-90, 0, 0}, 0.5, metal));
+        // Central control & display console with T-handle hand controller
+        c.comps.push_back(cyl("Console pedestal", 0.035, 0.035, 0.44, {0, 0.78, 0.32}, {-90, 0, 0}, 2, alu));
+        Component disp = box("Control and display console", {0.32, 0.34, 0.14}, {0, 1.08, 0.36}, 6, dark);
+        disp.rotDeg = {-24, 0, 0};
+        c.comps.push_back(disp);
+        c.comps.push_back(cyl("T-handle stem", 0.014, 0.014, 0.18, {0, 0.92, 0.12}, {-82, 0, 0}, 0.5, metal));
+        c.comps.push_back(cyl("T-handle grip", 0.016, 0.016, 0.16, {0, 1.02, 0.12}, {0, 90, 0}, 0.5, dark));
+        // Twin tubular-frame folding astronaut seats (mesh cushions, backboards, arm rails, footbars)
+        for (int side = -1; side <= 1; side += 2) {
+            c.comps.push_back(box("Seat pan", {0.46, 0.04, 0.48}, {side * 0.31, 0.72, -0.26}, 3, seatMesh));
+            c.comps.push_back(box("Seat back", {0.46, 0.52, 0.04}, {side * 0.31, 0.98, -0.52}, 3, seatMesh));
+            c.comps.push_back(cyl("Seat outer rail", 0.016, 0.016, 0.56, {side * 0.54, 0.80, -0.28}, {}, 0.8, alu));
+            c.comps.push_back(cyl("Seat back post", 0.016, 0.016, 0.56, {side * 0.54, 0.96, -0.52}, {-90, 0, 0}, 0.8, alu));
+            c.comps.push_back(box("Seat belt", {0.48, 0.04, 0.05}, {side * 0.31, 0.77, -0.20}, 0.3, cream));
+            // Double-wishbone upper & lower suspension arms + red-orange curved fiberglass fenders
+            for (int e = -1; e <= 1; e += 2) {
+                double zW = e * 1.15;
+                c.comps.push_back(cyl("Upper wishbone", 0.018, 0.018, 0.42, {side * 0.72, 0.62, zW}, {0, 90, side * 6.0}, 1.2, alu));
+                c.comps.push_back(cyl("Lower wishbone", 0.018, 0.018, 0.44, {side * 0.72, 0.44, zW}, {0, 90, side * -6.0}, 1.2, alu));
+                // Curved 3-segment Apollo fiberglass dust fender over each wheel
+                c.comps.push_back(box("Fender crown", {0.32, 0.025, 0.46}, {side * 0.92, 0.88, zW}, 0.8, fenderCol));
+                Component fFwd = box("Fender front flare", {0.32, 0.025, 0.36}, {side * 0.92, 0.80, zW + 0.35}, 0.5, fenderCol);
+                fFwd.rotDeg = {30, 0, 0};
+                c.comps.push_back(fFwd);
+                Component fAft = box("Fender rear flare", {0.32, 0.025, 0.36}, {side * 0.92, 0.80, zW - 0.35}, 0.5, fenderCol);
+                fAft.rotDeg = {-30, 0, 0};
+                c.comps.push_back(fAft);
+                c.comps.push_back(box("Fender mount", {0.26, 0.03, 0.08}, {side * 0.74, 0.84, zW}, 0.3, alu));
+            }
+        }
+        // Aft scientific equipment pallet (geology tools, sample bags, tool carrier)
+        Component pal = box("Aft equipment pallet", {1.12, 0.38, 0.64}, {0, 0.80, -1.12}, 8, alu);
+        pal.shape = Shape::Truss;
+        c.comps.push_back(pal);
+        c.comps.push_back(box("Sample return box", {0.38, 0.24, 0.30}, {0.24, 0.80, -1.14}, 4, silverFoil));
+        c.comps.push_back(cyl("Lunar scoop handle", 0.014, 0.014, 0.88, {-0.32, 1.05, -1.18}, {-78, 0, 0}, 1, alu));
+        // Iconic front-right umbrella-style gold wire-mesh High-Gain Parabolic Dish Antenna on mast
+        c.comps.push_back(cyl("HGA mast", 0.018, 0.016, 0.96, {-0.44, 1.24, 1.12}, {-90, 0, 0}, 2, alu));
+        c.comps.push_back(cyl("Mesh Dish HGA", 0.48, 0.48, 0.26, {-0.44, 1.78, 1.12}, {-62, 15, 0}, 4, goldFoil));
+        // Front-left Low-Gain Antenna (omnidirectional mast) & GCTA Color TV Camera on pan-tilt post
+        c.comps.push_back(cyl("Low-gain antenna", 0.014, 0.010, 0.82, {0.42, 1.26, 1.06}, {-90, 0, 0}, 1, alu));
+        c.comps.push_back(cyl("TV camera mast", 0.018, 0.018, 0.44, {0.16, 1.08, 1.34}, {-90, 0, 0}, 1, alu));
+        Component tv = box("GCTA TV camera", {0.16, 0.15, 0.30}, {0.16, 1.34, 1.38}, 5, silverFoil);
+        tv.material = MAT_SILVER_MLI;
+        c.comps.push_back(tv);
+        c.comps.push_back(cyl("TV camera lens", 0.045, 0.042, 0.08, {0.16, 1.34, 1.56}, {}, 0.5, dark));
+        // Electronics & four 81.8 cm wire-mesh chevron wheels
+        Component cpu = part(Func::Command, "probe_s");
+        cpu.name = "Drive control electronics";
+        cpu.dims = {0.36, 0.14, 0.28};
+        cpu.pos = {0, 0.74, 0.96};
+        cpu.massOverride = 12;
+        c.comps.push_back(cpu);
         Component w = part(Func::Wheel, "wheel_rover");
-        w.rotDeg = {-90, 0, 0}; // strut down
+        w.rotDeg = {-90, 0, 0};
         for (int side = -1; side <= 1; side += 2)
             for (int e = -1; e <= 1; e += 2) {
                 Component k = w;
@@ -604,55 +762,392 @@ std::vector<Craft> builtinCrafts() {
         out.push_back(c);
     }
     {
-        // Mars rover after Curiosity: 2.9 m long, 2.7 m wide, 2.2 m to the top of the mast, six 50 cm
-        // wheels on a rocker-bogie, the MMRTG (110 W) at the back, the mast with its cameras, the robotic arm
-        // folded in front, the high-gain antenna. 4 cm/s at the most. "Start on: Mars"
+        // Mars Rover after NASA Perseverance / Curiosity: 3.0 m long, 2.7 m wide, 2.2 m mast height, ~920 kg.
+        // Chamfered white thermal-painted Warm Electronics Box (WEB) with gold MLI belly & instrumentation top deck,
+        // angled titanium rocker-bogie 6-wheel suspension with top differential bar, six 52 cm hard-anodized
+        // aluminum sinusoidal-cleat wheels with 6 flexure spokes, white Remote Sensing Mast (RSM) with iconic
+        // tilted camera head (SuperCam laser eye, stereo Mastcam-Z, Navcams, MEDA weather boom), flat-plate
+        // white High-Gain Antenna + UHF helical antenna, rear inclined 8-fin white MMRTG with gold coolant pipes,
+        // and folded 5-DOF front robotic arm with bulky multi-instrument coring drill turret.
         Craft c;
         c.name = "Mars Rover";
-        const Rgba8 white{226, 226, 222, 255}, deck{180, 176, 168, 255};
-        c.comps.push_back(box("Body (warm electronics box)", {1.6, 0.55, 1.9}, {0, 0.95, 0}, 380, white));
-        c.comps.push_back(box("Top deck", {1.9, 0.05, 2.3}, {0, 1.25, -0.1}, 50, deck));
+        const Rgba8 white{234, 232, 224, 255}, deck{194, 190, 180, 255}, ti{174, 178, 186, 255},
+            goldFoil{228, 178, 52, 255}, lens{26, 30, 38, 255}, accent{120, 126, 134, 255};
+        // Main chamfered Warm Electronics Box (WEB) + lower gold Kapton MLI belly shield + top instrument deck
+        c.comps.push_back(loft("Rover WEB chassis", {1.62, 0.62, 2.15}, {0, 0.98, 0.02}, {}, 0.14, 0.14, 0.78, 0.04, 0.92, 0.88, 360, white));
+        Component belly = box("Belly thermal MLI", {1.38, 0.08, 1.72}, {0, 0.65, 0.02}, 14, goldFoil);
+        belly.material = MAT_GOLD_MLI;
+        c.comps.push_back(belly);
+        c.comps.push_back(box("Top deck", {1.78, 0.06, 2.22}, {0, 1.31, -0.04}, 42, deck));
+        // Rear inclined 8-fin white MMRTG + twin gold heat-exchanger radiator pipes + aft shroud
         Component rtg = part(Func::RTG, "rtg");
         rtg.name = "MMRTG";
-        rtg.pos = {0, 1.3, -1.4};
-        rtg.rotDeg = {60, 0, 0};
+        rtg.dims = {0.26, 0.26, 1.12};
+        rtg.pos = {0, 1.38, -1.42};
+        rtg.rotDeg = {54, 0, 0};
         c.comps.push_back(rtg);
+        c.comps.push_back(box("RTG aft radiator housing", {0.72, 0.34, 0.38}, {0, 1.16, -1.12}, 12, white));
+        for (int side = -1; side <= 1; side += 2) {
+            Component pipe = cyl("Coolant loop pipe", 0.024, 0.024, 0.68, {side * 0.44, 1.24, -1.16}, {50, 0, 0}, 1, goldFoil);
+            pipe.material = MAT_GOLD_MLI;
+            c.comps.push_back(pipe);
+        }
+        // Remote Sensing Mast (RSM): white neck column, pan-tilt gimbal, iconic tilted SuperCam / Mastcam-Z head
+        c.comps.push_back(cyl("Mast base collar", 0.11, 0.09, 0.18, {-0.54, 1.40, 0.76}, {-90, 0, 0}, 3, ti));
+        c.comps.push_back(cyl("Remote sensing mast", 0.068, 0.056, 0.86, {-0.54, 1.88, 0.76}, {-90, 0, 0}, 12, white));
+        c.comps.push_back(box("Pan-tilt neck gimbal", {0.16, 0.14, 0.16}, {-0.54, 2.34, 0.78}, 3, ti));
+        // Main white head housing + iconic large circular SuperCam laser eye + twin stereo Mastcam-Z + twin Navcams
+        c.comps.push_back(box("Mast head (SuperCam)", {0.48, 0.24, 0.30}, {-0.54, 2.48, 0.82}, 10, white));
+        c.comps.push_back(cyl("SuperCam laser aperture", 0.075, 0.072, 0.07, {-0.54, 2.50, 0.99}, {}, 1, lens));
+        c.comps.push_back(cyl("SuperCam bezel", 0.086, 0.082, 0.025, {-0.54, 2.50, 0.97}, {}, 0.5, ti));
+        for (int s = -1; s <= 1; s += 2) {
+            c.comps.push_back(box("Mastcam-Z housing", {0.11, 0.09, 0.16}, {-0.54 + s * 0.16, 2.36, 0.90}, 1, white));
+            c.comps.push_back(cyl("Mastcam-Z lens", 0.032, 0.030, 0.04, {-0.54 + s * 0.16, 2.36, 0.99}, {}, 0.3, lens));
+            c.comps.push_back(cyl("Navcam stereo lens", 0.022, 0.022, 0.03, {-0.54 + s * 0.21, 2.48, 0.98}, {}, 0.2, lens));
+        }
+        // MEDA weather sensor boom protruding from mast midpoint
+        c.comps.push_back(cyl("MEDA wind boom", 0.015, 0.012, 0.34, {-0.72, 1.98, 0.76}, {0, 90, 0}, 0.5, ti));
+        // Flat-plate circular High-Gain Antenna (HGA) on 2-axis gimbal + UHF helical antenna
+        c.comps.push_back(cyl("HGA gimbal arm", 0.032, 0.028, 0.28, {0.56, 1.44, -0.58}, {-72, 0, 0}, 2, ti));
+        c.comps.push_back(cyl("High-gain antenna", 0.30, 0.29, 0.035, {0.56, 1.62, -0.60}, {-56, 18, 0}, 6, white));
+        c.comps.push_back(cyl("UHF antenna", 0.028, 0.024, 0.44, {-0.58, 1.54, -0.78}, {-90, 0, 0}, 1.5, accent));
+        // Folded 5-DOF Robotic Arm across the front + bulky Perseverance multi-instrument coring turret
+        c.comps.push_back(cyl("Arm shoulder joint", 0.075, 0.075, 0.18, {-0.46, 0.96, 1.10}, {}, 4, ti));
+        Component uArm = cyl("Upper robotic arm", 0.045, 0.042, 0.94, {-0.02, 0.94, 1.18}, {0, 84, 6}, 9, white);
+        c.comps.push_back(uArm);
+        c.comps.push_back(cyl("Arm elbow joint", 0.068, 0.068, 0.16, {0.46, 0.90, 1.24}, {-90, 0, 0}, 3, ti));
+        Component lArm = cyl("Forearm boom", 0.040, 0.038, 0.78, {0.14, 0.76, 1.32}, {0, 80, -16}, 7, white);
+        c.comps.push_back(lArm);
+        // Heavy multi-tool coring turret (drill, SHERLOC/WATSON camera, bit carousel)
+        c.comps.push_back(box("Arm turret core", {0.34, 0.32, 0.28}, {-0.26, 0.74, 1.44}, 14, ti));
+        c.comps.push_back(cyl("Coring rock drill", 0.052, 0.036, 0.34, {-0.26, 0.56, 1.52}, {-90, 0, 0}, 3, accent));
+        c.comps.push_back(cyl("SHERLOC spectrometer", 0.068, 0.062, 0.14, {-0.06, 0.76, 1.54}, {}, 2, goldFoil));
+        // Iconic angled titanium Rocker-Bogie suspension + top differential linkage bar
+        c.comps.push_back(cyl("Differential balance bar", 0.026, 0.026, 1.72, {0, 1.38, 0.04}, {0, 90, 0}, 4, ti));
+        c.comps.push_back(cyl("Differential center pivot", 0.065, 0.065, 0.08, {0, 1.38, 0.04}, {-90, 0, 0}, 2, accent));
+        for (int side = -1; side <= 1; side += 2) {
+            // Differential axle hub on side of body
+            c.comps.push_back(cyl("Differential pivot", 0.055, 0.055, 0.34, {side * 0.94, 0.96, 0.04}, {0, 90, 0}, 3, ti));
+            // Angled front rocker tube: from pivot (0.04, 0.96) forward-and-down to front wheel steering pod (1.20, 0.76)
+            Component fRock = cyl("Front rocker leg", 0.036, 0.034, 1.24, {side * 1.12, 0.87, 0.62}, {10, 0, 0}, 8, ti);
+            c.comps.push_back(fRock);
+            // Rear rocker link down to bogie pivot (-0.54, 0.74)
+            Component rRock = cyl("Rear rocker link", 0.034, 0.034, 0.66, {side * 1.12, 0.85, -0.26}, {-22, 0, 0}, 5, ti);
+            c.comps.push_back(rRock);
+            c.comps.push_back(cyl("Bogie pivot hub", 0.052, 0.052, 0.12, {side * 1.12, 0.73, -0.56}, {0, 90, 0}, 2, accent));
+            // Bogie A-frame legs to middle wheel (0.0) and rear wheel (-1.20)
+            Component bMid = cyl("Bogie front leg", 0.030, 0.030, 0.62, {side * 1.14, 0.67, -0.28}, {-12, 0, 0}, 4, ti);
+            c.comps.push_back(bMid);
+            Component bAft = cyl("Bogie rear leg", 0.030, 0.030, 0.68, {side * 1.14, 0.67, -0.88}, {12, 0, 0}, 4, ti);
+            c.comps.push_back(bAft);
+        }
+        // Compute element & battery inside WEB
         Component cpu = part(Func::Command, "probe_s");
         cpu.name = "Rover compute element";
-        cpu.dims = {0.4, 0.15, 0.3};
-        cpu.pos = {0, 0.95, 0.2};
+        cpu.dims = {0.40, 0.15, 0.30};
+        cpu.pos = {0, 0.95, 0.20};
         cpu.massOverride = 15;
         c.comps.push_back(cpu);
         Component bat = part(Func::Battery, "bat_s");
         bat.name = "Battery";
-        bat.pos = {0.4, 0.95, -0.4};
+        bat.pos = {0.40, 0.95, -0.40};
         bat.massOverride = 26;
         c.comps.push_back(bat);
-        c.comps.push_back(cyl("Remote sensing mast", 0.07, 0.06, 1.05, {0.55, 1.8, 0.75}, {-90, 0, 0}, 15, white));
-        c.comps.push_back(box("Mast head (cameras, laser)", {0.46, 0.24, 0.26}, {0.55, 2.4, 0.8}, 12, white));
-        c.comps.push_back(cyl("High-gain antenna", 0.3, 0.28, 0.05, {-0.55, 1.42, -0.55}, {-60, 0, 0}, 8, deck));
-        c.comps.push_back(cyl("Robotic arm", 0.05, 0.05, 1.1, {0.0, 0.72, 1.0}, {0, 90, 0}, 22, white));
-        c.comps.push_back(box("Arm turret (drill, tools)", {0.3, 0.3, 0.26}, {0.6, 0.7, 1.12}, 12, metal));
-        // rocker-bogie: a rocker from the middle wheel to the front, a bogie to the middle and rear wheels
-        for (int side = -1; side <= 1; side += 2) {
-            c.comps.push_back(box("Rocker", {0.06, 0.06, 1.3}, {side * 1.05, 0.72, 0.6}, 12, metal));
-            c.comps.push_back(box("Bogie", {0.06, 0.06, 1.25}, {side * 1.05, 0.62, -0.6}, 10, metal));
-            // the rocker turns on the body's differential axle, the bogie on the rocker's rear pivot; each wheel on a fork
-            c.comps.push_back(cyl("Differential pivot", 0.05, 0.05, 0.27, {side * 0.92, 0.72, 0.0}, {0, 90, 0}, 2, metal));
-            c.comps.push_back(box("Bogie pivot", {0.06, 0.16, 0.06}, {side * 1.05, 0.67, 0.0}, 1, metal));
-            for (int q = 0; q < 3; q++)
-                c.comps.push_back(box("Wheel fork", {0.15, 0.06, 0.08}, {side * 1.11, q < 2 ? 0.72 : 0.62, q == 0 ? 1.2 : q == 1 ? 0.0 : -1.2}, 1, metal));
-        }
+        // Six 52 cm hard-anodized sinusoidal-cleat wheels with flexure spokes
         Component w = part(Func::Wheel, "wheel_mars");
         w.rotDeg = {-90, 0, 0};
-        const double zs[3] = {1.2, 0.0, -1.2};
+        const double zs[3] = {1.20, 0.0, -1.20};
         for (int side = -1; side <= 1; side += 2)
             for (double z : zs) {
                 Component k = w;
                 k.name = "Wheel";
-                k.pos = {side * 1.15, 0.25 + 0.275, z};
+                k.pos = {side * 1.18, 0.25 + 0.275, z};
                 c.comps.push_back(k);
             }
+        out.push_back(c);
+    }
+    // ---------------- commercial airliners (Boeing & Airbus): +Z forward, +Y up, start on runway
+    {
+        // Boeing 787-9 Dreamliner: 62.8 m long, 60.1 m span, 5.77 m wide composite fuselage with dedicated
+        // 2048px PBR cabin-window & Dreamliner wave livery skin, iconic 4-pane panoramic cockpit windshield,
+        // swept supercritical wings with raked wingtips & double-slotted flaps, twin 330 kN GEnx-class
+        // high-bypass turbofans with chevron exhaust cowls, and retractable wide-body 4-wheel main bogie gear.
+        Craft c;
+        c.name = "Boeing 787-9 Dreamliner";
+        const Rgba8 white{244, 246, 250, 255}, wingGrey{214, 218, 224, 255}, boeingBlue{16, 62, 146, 255},
+            cowlWhite{238, 241, 246, 255}, navRed{224, 34, 34, 255}, navGrn{34, 212, 84, 255}, frame{28, 34, 44, 255};
+        Component fus = loft("B787 Fuselage", {5.77, 5.97, 62.8}, {0, 0, 0}, {}, 0.14, 0.25, 0.13, 0.50, 0.68, 0.06, 74000, white);
+        c.comps.push_back(fus);
+        // Wing-to-body aerodynamic belly fairing & APU tail exhaust cone
+        c.comps.push_back(loft("Belly fairing", {6.20, 1.55, 19.5}, {0, -2.55, 1.0}, {}, 0.28, 0.34, 0.25, 0, 0.7, 0.45, 2200, wingGrey));
+        c.comps.push_back(cyl("APU exhaust", 0.26, 0.40, 1.1, {0, 1.48, -31.5}, {}, 120, metal));
+        // Iconic 4-pane large Dreamliner cockpit windows seated cleanly on the curved nose loft
+        {
+            Vec3d p, n;
+            const double ws[2][4] = {{17.0, 1.18, 0.76, 0.90}, {49.0, 1.04, 0.70, 0.84}};
+            for (int s = -1; s <= 1; s += 2)
+                for (auto& wv : ws) {
+                    loftSurface(fus, 27.65, 90 + s * wv[0], p, n);
+                    c.comps.push_back(windowAt("Cockpit windshield", p, n, wv[1], wv[2], wv[3], 0.07, frame, 25));
+                }
+        }
+        // Dorsal VHF antennas & red anti-collision beacons
+        c.comps.push_back(box("VHF antenna", {0.06, 0.48, 0.55}, {0, 3.16, 13.5}, 8, white));
+        c.comps.push_back(box("Satcom radome", {1.25, 0.46, 3.4}, {0, 3.10, -4.5}, 85, white));
+        c.comps.push_back(ell("Upper beacon", {0.14, 0.14, 0.18}, {0, 3.04, 4.5}, {}, 2, navRed));
+        c.comps.push_back(ell("Lower beacon", {0.14, 0.14, 0.18}, {0, -3.32, 0.0}, {}, 2, navRed));
+        // Swept supercritical main wings (360 m2), raked wingtips, flap track canoes, GEnx engines on pylons, tailplanes
+        const std::vector<Component> body{fus};
+        for (int side = -1; side <= 1; side += 2) {
+            Component wg = seatRoot(panel(side > 0 ? "Left wing" : "Right wing", {26.6, 6.55, 0.78}, 0.24, 32,
+                                          {side * 15.8, -0.55, -1.8}, {-92.5, 0, side * 6.0}, 16500, wingGrey),
+                                    body, true);
+            wg.flap = 35;
+            c.comps.push_back(wg);
+            // Graceful 787 raked wingtip (higher sweep 54 deg, slightly greater dihedral)
+            Component tip = panel(side > 0 ? "Left raked wingtip" : "Right raked wingtip", {3.3, 1.95, 0.24}, 0.28, 54,
+                                  {side * 29.8, 1.05, -10.8}, {-92.0, 0, side * 11.0}, 420, boeingBlue);
+            tip.func = Func::Structure;
+            c.comps.push_back(tip);
+            c.comps.push_back(ell("Wingtip nav light", {0.12, 0.10, 0.28}, {side * 31.3, 1.38, -12.6}, {}, 2, side > 0 ? navRed : navGrn));
+            // Four under-wing flap track fairing canoes per wing
+            for (int fc = 0; fc < 4; fc++) {
+                double fx = side * (6.6 + fc * 4.7), fy = -1.78 + fc * 0.50, fz = -3.8 - fc * 2.15;
+                c.comps.push_back(loft("Flap track fairing", {0.34, 0.42, 3.2}, {fx, fy, fz}, {}, 0.28, 0.48, 0.18, 0, 0.5, 0.25, 45, wingGrey));
+            }
+            // Under-wing engine pylon + 330 kN GEnx-class high-bypass turbofan with chevron exhaust cowl
+            c.comps.push_back(loft("Engine pylon", {0.68, 1.55, 6.8}, {side * 9.8, -1.55, 2.2}, {}, 0.24, 0.42, 0.2, 0, 0.4, 0.35, 950, wingGrey));
+            Component eng = part(Func::Jet, "jet_tf330");
+            eng.name = side > 0 ? "Left GEnx turbofan" : "Right GEnx turbofan";
+            eng.pos = {side * 9.8, -2.55, 4.1};
+            eng.color = cowlWhite;
+            c.comps.push_back(eng);
+            // Swept horizontal stabilizer
+            c.comps.push_back(seatRoot(panel(side > 0 ? "Left tailplane" : "Right tailplane", {9.8, 3.75, 0.36}, 0.35, 34,
+                                             {side * 5.6, 1.65, -26.8}, {-90, 0, side * 7.0}, 1850, wingGrey),
+                                       body, true));
+        }
+        // Large swept Boeing-blue vertical stabilizer & rudder
+        c.comps.push_back(seatRoot(panel("Vertical stabilizer and rudder", {10.4, 5.4, 0.48}, 0.34, 40, {0, 6.9, -25.4},
+                                         {-90, 0, -90}, 2800, boeingBlue),
+                                   body, true));
+        // Flight deck avionics, battery & Jet-A fuel tanks balanced forward of wing aero centre (~52 t fuel -> ~182 t MTOW)
+        Component cock = part(Func::Command, "capsule3");
+        cock.name = "Flight deck";
+        cock.dims = {1.8, 1.6, 4.5};
+        cock.pos = {0, 0.6, 25.0};
+        cock.massOverride = 6800;
+        c.comps.push_back(cock);
+        Component bat = part(Func::Battery, "bat_l");
+        bat.pos = {0, -0.8, 22.0};
+        c.comps.push_back(bat);
+        Component ctank = makeComponent(Func::Tank);
+        ctank.name = "Center & wing fuel tank";
+        ctank.prop = Prop::JetFuel;
+        ctank.dims = {1.90, 1.90, 5.7}; // ~52 t Jet-A centered slightly ahead of wings
+        ctank.pos = {0, -0.8, 2.2};
+        ctank.massOverride = 3200;
+        c.comps.push_back(ctank);
+        // Retractable wide-body tricycle landing gear (twin nose tires, 4-wheel main bogies, tyres flush at y = -5.50 m)
+        Component ng = part(Func::Wheel, "wheel_heavy");
+        ng.rotDeg = {-90, 0, 0};
+        ng.name = "Twin Nose gear";
+        ng.dims = {0.16, 0.16, 2.25};
+        ng.pos = {0, -3.80, 24.4};
+        ng.massOverride = 950;
+        c.comps.push_back(ng);
+        for (int side = -1; side <= 1; side += 2) {
+            Component mg = ng;
+            mg.name = "Main Bogie gear";
+            mg.dims = {0.20, 0.20, 2.55};
+            mg.pos = {side * 4.9, -3.65, -1.5};
+            mg.massOverride = 2800;
+            c.comps.push_back(mg);
+        }
+        out.push_back(c);
+    }
+    {
+        // Airbus A350-900: 66.8 m long, 64.75 m span, 5.96 m wide carbon-composite fuselage with dedicated
+        // 2048px PBR cabin-window & Airbus navy/teal livery skin, signature 6-pane black "Zorro mask" cockpit
+        // windshield, sweeping curved A350 winglets, twin 375 kN Trent XWB-class high-bypass turbofans,
+        // and wide-body 4-wheel main bogie landing gear.
+        Craft c;
+        c.name = "Airbus A350-900";
+        const Rgba8 white{245, 247, 250, 255}, wingGrey{216, 220, 226, 255}, airbusNavy{12, 34, 88, 255},
+            teal{16, 138, 194, 255}, cowlWhite{238, 241, 246, 255}, navRed{224, 34, 34, 255}, navGrn{34, 212, 84, 255}, zorro{16, 18, 22, 255};
+        Component fus = loft("A350 Fuselage", {5.96, 6.08, 66.8}, {0, 0, 0}, {}, 0.13, 0.24, 0.12, 0.48, 0.62, 0.06, 82000, white);
+        c.comps.push_back(fus);
+        c.comps.push_back(loft("Belly fairing", {6.40, 1.65, 21.0}, {0, -2.62, 1.2}, {}, 0.26, 0.34, 0.24, 0, 0.7, 0.45, 2500, wingGrey));
+        c.comps.push_back(cyl("APU exhaust", 0.28, 0.42, 1.2, {0, 1.50, -33.6}, {}, 130, metal));
+        // Iconic 6-pane A350 "Zorro mask" curved cockpit windows
+        {
+            Vec3d p, n;
+            const double ws[3][4] = {{11.5, 0.92, 0.66, 0.92}, {33.5, 0.90, 0.64, 0.88}, {55.5, 0.84, 0.58, 0.82}};
+            for (int s = -1; s <= 1; s += 2)
+                for (auto& wv : ws) {
+                    loftSurface(fus, 29.95, 90 + s * wv[0], p, n);
+                    c.comps.push_back(windowAt("Cockpit windshield", p, n, wv[1], wv[2], wv[3], 0.11, zorro, 25));
+                }
+        }
+        c.comps.push_back(box("VHF antenna", {0.06, 0.50, 0.58}, {0, 3.24, 15.0}, 8, white));
+        c.comps.push_back(box("Satcom radome", {1.30, 0.48, 3.6}, {0, 3.16, -5.0}, 90, white));
+        c.comps.push_back(ell("Upper beacon", {0.14, 0.14, 0.18}, {0, 3.10, 5.0}, {}, 2, navRed));
+        c.comps.push_back(ell("Lower beacon", {0.14, 0.14, 0.18}, {0, -3.40, 0.0}, {}, 2, navRed));
+        const std::vector<Component> body{fus};
+        for (int side = -1; side <= 1; side += 2) {
+            Component wg = seatRoot(panel(side > 0 ? "Left wing" : "Right wing", {29.2, 7.35, 0.84}, 0.23, 32,
+                                          {side * 17.2, -0.52, -2.0}, {-92.5, 0, side * 6.0}, 18800, wingGrey),
+                                    body, true);
+            wg.flap = 35;
+            c.comps.push_back(wg);
+            // Iconic two-segment gracefully upswept A350 curved sharklet winglet
+            Component wl1 = panel("Winglet transition", {1.6, 2.25, 0.22}, 0.68, 46,
+                                  {side * 31.8, 1.50, -11.4}, {-91.0, 0, side * 42.0}, 260, airbusNavy);
+            wl1.func = Func::Structure;
+            c.comps.push_back(wl1);
+            Component wl2 = panel("Curved sharklet", {2.6, 1.55, 0.16}, 0.42, 42,
+                                  {side * 32.8, 3.25, -13.0}, {-90.0, 0, side * 76.0}, 280, teal);
+            wl2.func = Func::Structure;
+            c.comps.push_back(wl2);
+            c.comps.push_back(ell("Wingtip nav light", {0.12, 0.10, 0.28}, {side * 32.3, 1.85, -11.9}, {}, 2, side > 0 ? navRed : navGrn));
+            for (int fc = 0; fc < 4; fc++) {
+                double fx = side * (7.2 + fc * 5.2), fy = -1.82 + fc * 0.54, fz = -4.2 - fc * 2.35;
+                c.comps.push_back(loft("Flap track fairing", {0.36, 0.44, 3.4}, {fx, fy, fz}, {}, 0.28, 0.48, 0.18, 0, 0.5, 0.25, 50, wingGrey));
+            }
+            c.comps.push_back(loft("Engine pylon", {0.72, 1.62, 7.2}, {side * 10.6, -1.58, 2.3}, {}, 0.24, 0.42, 0.2, 0, 0.4, 0.35, 1100, wingGrey));
+            Component eng = part(Func::Jet, "jet_tf375");
+            eng.name = side > 0 ? "Left Trent XWB turbofan" : "Right Trent XWB turbofan";
+            eng.pos = {side * 10.6, -2.65, 4.3};
+            eng.color = cowlWhite;
+            c.comps.push_back(eng);
+            c.comps.push_back(seatRoot(panel(side > 0 ? "Left tailplane" : "Right tailplane", {10.4, 3.95, 0.38}, 0.34, 34,
+                                             {side * 6.0, 1.72, -28.6}, {-90, 0, side * 7.0}, 2050, wingGrey),
+                                       body, true));
+        }
+        c.comps.push_back(seatRoot(panel("Vertical stabilizer and rudder", {11.2, 5.8, 0.52}, 0.35, 39, {0, 7.3, -27.2},
+                                         {-90, 0, -90}, 3100, airbusNavy),
+                                   body, true));
+        Component cock = part(Func::Command, "capsule3");
+        cock.name = "Flight deck";
+        cock.dims = {1.9, 1.6, 4.8};
+        cock.pos = {0, 0.6, 26.8};
+        cock.massOverride = 7400;
+        c.comps.push_back(cock);
+        Component bat = part(Func::Battery, "bat_l");
+        bat.pos = {0, -0.8, 23.5};
+        c.comps.push_back(bat);
+        Component ctank = makeComponent(Func::Tank);
+        ctank.name = "Center & wing fuel tank";
+        ctank.prop = Prop::JetFuel;
+        ctank.dims = {2.05, 2.05, 5.9}; // ~63 t Jet-A -> ~206 t MTOW
+        ctank.pos = {0, -0.8, 2.4};
+        ctank.massOverride = 3600;
+        c.comps.push_back(ctank);
+        // Retractable wide-body landing gear (tyres flush at y = -5.75 m)
+        Component ng = part(Func::Wheel, "wheel_heavy");
+        ng.rotDeg = {-90, 0, 0};
+        ng.name = "Twin Nose gear";
+        ng.dims = {0.17, 0.17, 2.40};
+        ng.pos = {0, -3.975, 26.4};
+        ng.massOverride = 1050;
+        c.comps.push_back(ng);
+        for (int side = -1; side <= 1; side += 2) {
+            Component mg = ng;
+            mg.name = "Main Bogie gear";
+            mg.dims = {0.21, 0.21, 2.75};
+            mg.pos = {side * 5.3, -3.80, -1.7};
+            mg.massOverride = 3100;
+            c.comps.push_back(mg);
+        }
+        out.push_back(c);
+    }
+    {
+        // Airbus A320neo: 37.6 m long, 35.8 m span, 3.95 m narrow-body fuselage with dedicated 2048px PBR
+        // cabin-window, overwing-exit & sky-blue twin-stripe livery skin, 6-pane Airbus cockpit windshield,
+        // tall upturned Sharklets, twin 120 kN LEAP-1A class high-bypass turbofans, and twin-wheel tricycle gear.
+        Craft c;
+        c.name = "Airbus A320neo";
+        const Rgba8 white{244, 246, 250, 255}, wingGrey{216, 220, 226, 255}, cobalt{18, 62, 148, 255},
+            sky{40, 142, 224, 255}, cowlWhite{238, 241, 246, 255}, navRed{224, 34, 34, 255}, navGrn{34, 212, 84, 255}, frame{28, 34, 44, 255};
+        Component fus = loft("A320 Fuselage", {3.95, 4.14, 37.6}, {0, 0, 0}, {}, 0.15, 0.25, 0.14, 0.48, 0.72, 0.08, 26500, white);
+        c.comps.push_back(fus);
+        c.comps.push_back(loft("Belly fairing", {4.30, 1.05, 11.8}, {0, -1.80, 0.5}, {}, 0.26, 0.34, 0.25, 0, 0.7, 0.45, 780, wingGrey));
+        c.comps.push_back(cyl("APU exhaust", 0.18, 0.28, 0.85, {0, 1.02, -18.9}, {}, 55, metal));
+        // Classic 6-pane Airbus A320 cockpit windows
+        {
+            Vec3d p, n;
+            const double ws[3][4] = {{13.0, 0.72, 0.56, 0.90}, {36.0, 0.68, 0.54, 0.86}, {58.0, 0.62, 0.48, 0.80}};
+            for (int s = -1; s <= 1; s += 2)
+                for (auto& wv : ws) {
+                    loftSurface(fus, 16.35, 90 + s * wv[0], p, n);
+                    c.comps.push_back(windowAt("Cockpit windshield", p, n, wv[1], wv[2], wv[3], 0.06, frame, 15));
+                }
+        }
+        c.comps.push_back(box("VHF antenna", {0.05, 0.38, 0.44}, {0, 2.24, 7.8}, 4, white));
+        c.comps.push_back(ell("Upper beacon", {0.10, 0.10, 0.14}, {0, 2.12, 2.2}, {}, 1, navRed));
+        c.comps.push_back(ell("Lower beacon", {0.10, 0.10, 0.14}, {0, -2.30, 0.0}, {}, 1, navRed));
+        const std::vector<Component> body{fus};
+        for (int side = -1; side <= 1; side += 2) {
+            Component wg = seatRoot(panel(side > 0 ? "Left wing" : "Right wing", {15.8, 3.85, 0.46}, 0.26, 25,
+                                          {side * 9.5, -0.58, -0.9}, {-92.5, 0, side * 5.0}, 4900, wingGrey),
+                                    body, true);
+            wg.flap = 40;
+            c.comps.push_back(wg);
+            // Tall A320neo Sharklet wingtip device
+            Component sh = panel(side > 0 ? "Left Sharklet" : "Right Sharklet", {2.35, 1.25, 0.12}, 0.38, 38,
+                                 {side * 17.6, 1.18, -5.2}, {-90.0, 0, side * 74.0}, 120, sky);
+            sh.func = Func::Structure;
+            c.comps.push_back(sh);
+            c.comps.push_back(ell("Wingtip nav light", {0.09, 0.08, 0.20}, {side * 17.4, 0.12, -4.7}, {}, 1, side > 0 ? navRed : navGrn));
+            for (int fc = 0; fc < 3; fc++) {
+                double fx = side * (4.4 + fc * 3.4), fy = -1.32 + fc * 0.30, fz = -2.1 - fc * 1.15;
+                c.comps.push_back(loft("Flap track fairing", {0.24, 0.30, 2.1}, {fx, fy, fz}, {}, 0.28, 0.48, 0.18, 0, 0.5, 0.25, 22, wingGrey));
+            }
+            c.comps.push_back(loft("Engine pylon", {0.48, 1.05, 4.6}, {side * 5.75, -1.10, 1.2}, {}, 0.24, 0.42, 0.2, 0, 0.4, 0.35, 340, wingGrey));
+            Component eng = part(Func::Jet, "jet_tf120");
+            eng.name = side > 0 ? "Left LEAP turbofan" : "Right LEAP turbofan";
+            eng.pos = {side * 5.75, -1.78, 2.35};
+            eng.color = cowlWhite;
+            c.comps.push_back(eng);
+            c.comps.push_back(seatRoot(panel(side > 0 ? "Left tailplane" : "Right tailplane", {6.2, 2.35, 0.24}, 0.36, 30,
+                                             {side * 3.6, 1.10, -15.8}, {-90, 0, side * 6.0}, 580, wingGrey),
+                                       body, true));
+        }
+        c.comps.push_back(seatRoot(panel("Vertical stabilizer and rudder", {6.0, 3.4, 0.32}, 0.34, 36, {0, 4.2, -15.0},
+                                         {-90, 0, -90}, 860, cobalt),
+                                   body, true));
+        Component cock = part(Func::Command, "capsule3");
+        cock.name = "Flight deck";
+        cock.dims = {1.3, 1.2, 3.2};
+        cock.pos = {0, 0.4, 14.5};
+        cock.massOverride = 3200;
+        c.comps.push_back(cock);
+        Component bat = part(Func::Battery, "bat_l");
+        bat.pos = {0, -0.5, 12.2};
+        c.comps.push_back(bat);
+        Component ctank = makeComponent(Func::Tank);
+        ctank.name = "Center & wing fuel tank";
+        ctank.prop = Prop::JetFuel;
+        ctank.dims = {1.35, 1.35, 4.2}; // ~19.3 t Jet-A -> ~65 t MTOW
+        ctank.pos = {0, -0.5, 1.3};
+        ctank.massOverride = 1200;
+        c.comps.push_back(ctank);
+        // Retractable twin-wheel tricycle landing gear (tyres flush at y = -3.70 m)
+        Component ng = part(Func::Wheel, "wheel");
+        ng.rotDeg = {-90, 0, 0};
+        ng.name = "Twin Nose gear";
+        ng.dims = {0.11, 0.11, 1.65};
+        ng.pos = {0, -2.525, 13.8};
+        ng.massOverride = 360;
+        c.comps.push_back(ng);
+        for (int side = -1; side <= 1; side += 2) {
+            Component mg = ng;
+            mg.name = "Twin Main gear";
+            mg.dims = {0.12, 0.12, 1.95};
+            mg.pos = {side * 3.8, -2.375, -0.9};
+            mg.massOverride = 880;
+            c.comps.push_back(mg);
+        }
         out.push_back(c);
     }
     const int MAT_TPS = 7; // Ceramic TPS (craft.cpp MATERIALS)

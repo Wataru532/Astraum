@@ -1,11 +1,13 @@
 Astraum Craft PBR Textures (assets/craft/)
 ==========================================
 
-All 42 texture maps (14 aerospace material sets x Albedo / Normal / ORM, 2048x2048 JPEG)
+All 66 texture maps (22 aerospace material sets x Albedo / Normal / ORM, 2048x2048 JPEG)
 were authored specifically for Astraum based on public aerospace engineering references
 (Falcon 9, Saturn V F-1, Ariane 5, H3, Starship 304L stainless steel, Space Shuttle ET SOFI
 and HRSI tiles, RL10/RS-25 regeneratively cooled nozzles, super-heavy kerolox/methalox
-booster nozzles, Cassini/Voyager Kapton and Mylar MLI blankets, and multi-junction
-silicon/GaAs spacecraft solar arrays).
+booster nozzles, Cassini/Voyager Kapton and Mylar MLI blankets, multi-junction silicon/GaAs
+spacecraft solar arrays, commercial airliner fuselages and wings, Apollo LRV wire-mesh
+titanium-chevron tires, Curiosity/Perseverance anodized sinusoidal-cleat wheels, and
+spacecraft thermal-control panels).
 
-Embedded into Astraum.exe via src/app.rc (resource IDs 501-542).
+Embedded into Astraum.exe via src/app.rc (resource IDs 501-566).

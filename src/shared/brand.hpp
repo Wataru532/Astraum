@@ -5,7 +5,7 @@
 #include <string>
 
 #define APP_NAME "Astraum"
-#define APP_VERSION "1.3.0-beta.3"
+#define APP_VERSION "1.3.0-beta.4"
 
 namespace brand {
 constexpr const char* NAME = APP_NAME;
