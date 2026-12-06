@@ -6030,6 +6030,13 @@ bool launchWinTestStep(App& app) {
             int jEarth = jw.U.find("Earth");
             jw.launchInOrbit(craftNamed("Crew Ferry"), -1, 0);
             int satIdx = jw.active;
+            // Drain the orbiting satellite's fuel to 0 while leaving its engine ignited & throttled up:
+            // instant jump must force dry engines off and still succeed cleanly.
+            for (size_t pi = 0; pi < jw.vessels[satIdx].comps.size(); pi++)
+                if (jw.vessels[satIdx].comps[pi].func == Func::Tank && jw.vessels[satIdx].comps[pi].prop != Prop::Monoprop)
+                    jw.vessels[satIdx].prop[pi] = 0.0;
+            jw.vessels[satIdx].ignited = true;
+            jw.vessels[satIdx].throttle = 1.0;
             Vec3d satR0 = jw.vessels[satIdx].r, satV0 = jw.vessels[satIdx].v;
             jw.launch(craftFromDesign(builtinTemplates()[0]));
             Vessel* padV = jw.activeVessel();
@@ -6040,11 +6047,18 @@ bool launchWinTestStep(App& app) {
             std::string whyOk;
             bool can1 = dtJump > 3600.0 && jw.canJumpTo(tGoal, &whyOk);
             bool jumped = can1 && jw.jumpOrWarpTo(tGoal) && std::fabs(jw.t - tGoal) < 1e-3 && jw.warpTo < 0;
+            bool dryShutOff = !jw.vessels[satIdx].ignited && jw.vessels[satIdx].throttle == 0.0;
             Vec3d expR = satR0, expV = satV0;
             keplerPropagate(expR, expV, jw.U.bodies[jEarth].GM, dtJump);
             double satErr = len(jw.vessels[satIdx].r - expR);
             mission::Plan mpAfter = mission::compute(jw, *jw.activeVessel(), mars);
-            bool padCharged = jw.activeVessel()->landed && jw.activeVessel()->charge >= jw.activeVessel()->chargeCap * 0.99;
+            bool padCharged = jw.activeVessel()->landed && jw.activeVessel()->charge >= jw.activeVessel()->chargeCap * 0.99 &&
+                              jw.activeVessel()->tPowerUse == 0.0;
+            // Also verify zero power consumption during regular time warp while waiting pre-launch on the pad
+            jw.setWarp(7); // x1000
+            for (int k = 0; k < 20; k++) jw.update(0.05);
+            jw.setWarp(0);
+            bool padZeroDrawWarp = jw.activeVessel()->tPowerUse == 0.0 && jw.activeVessel()->charge >= jw.activeVessel()->chargeCap * 0.99;
             // Now destabilize the satellite into an atmospheric-dipping orbit: instant jump MUST be refused
             jw.vessels[satIdx].v = jw.vessels[satIdx].v * 0.5;
             std::string whyBlocked;
@@ -6052,11 +6066,11 @@ bool launchWinTestStep(App& app) {
             double tBeforeFallback = jw.t;
             bool fallbackStarted = jw.jumpOrWarpTo(jw.t + 10 * DAY);
             bool fallbackWarped = fallbackStarted && jw.warpTo > 0 && std::fabs(jw.t - tBeforeFallback) < 1e-6;
-            bool okJump = can1 && jumped && satErr < 1.0 && padCharged && (mpAfter.tLaunch - jw.t) <= 60.0 &&
-                          !can2 && !whyBlocked.empty() && fallbackWarped;
-            std::fprintf(T.log, "launchwin: Mars instant jump: dt=%.1fd can1=%d jumped=%d satErr=%.3fm padChg=%d rem=%.0fs can2=%d fallback=%d -> %s\n",
-                         dtJump / DAY, (int)can1, (int)jumped, satErr, (int)padCharged, mpAfter.tLaunch - jw.t, (int)can2, (int)fallbackWarped,
-                         okJump ? "ok" : "FAIL");
+            bool okJump = can1 && jumped && dryShutOff && satErr < 1.0 && padCharged && padZeroDrawWarp &&
+                          (mpAfter.tLaunch - tGoal) <= 60.0 && !can2 && !whyBlocked.empty() && fallbackWarped;
+            std::fprintf(T.log, "launchwin: Mars instant jump: dt=%.1fd can1=%d jumped=%d dryOff=%d satErr=%.3fm padChg=%d padZero=%d rem=%.0fs can2=%d fallback=%d -> %s\n",
+                         dtJump / DAY, (int)can1, (int)jumped, (int)dryShutOff, satErr, (int)padCharged, (int)padZeroDrawWarp,
+                         mpAfter.tLaunch - tGoal, (int)can2, (int)fallbackWarped, okJump ? "ok" : "FAIL");
             check(okJump, "instant analytic jump to Mars window and fallback on unfixed orbit");
         }
         // the ISS-like target: warp to the window on the pad, then fly SAS Ascent

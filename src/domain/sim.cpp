@@ -1592,6 +1592,59 @@ EngineOut runEngines(World& W, Vessel& v, double pressure, double dt, double pow
     return o;
 }
 
+static bool engineHasFuel(const World& W, const Vessel& v, size_t i) {
+    if (W.settings.infiniteFuel) return true;
+    const Component& c = v.comps[i];
+    if (c.func == Func::Rotor) return true; // electric rotor (uses battery/generator)
+    if (c.def < 0 || c.def >= (int)CATALOG.defs.size()) return false;
+    const PartDef& d = CATALOG.defs[c.def];
+    if (c.func == Func::Jet) {
+        if (d.prop != Prop::None && feedAmount(v, c, d.prop) > 1e-9) return true;
+        if (d.cycle == JetCycle::CombinedCycle && d.rocketProp != Prop::None && feedAmount(v, c, d.rocketProp) > 1e-9) return true;
+        return false;
+    }
+    if (c.func == Func::Engine) {
+        if (v.phys[i].propCap > 0) return i < v.prop.size() && v.prop[i] > 1e-9; // solid motor
+        return d.prop != Prop::None && feedAmount(v, c, d.prop) > 1e-9;
+    }
+    return false;
+}
+
+static bool activeStageHasFuel(const World& W, const Vessel& v) {
+    if (W.settings.infiniteFuel) return true;
+    for (size_t i = 0; i < v.comps.size(); i++) {
+        const Component& c = v.comps[i];
+        if (!engineFires(v, c) || enginesOn(c) <= 0) continue;
+        if (c.func == Func::Rotor) return true;
+        if (c.func == Func::Jet && engineHasFuel(W, v, i)) return true;
+        if (c.func == Func::Engine && v.phys[i].thrustVac > 0 && engineHasFuel(W, v, i)) return true;
+    }
+    return false;
+}
+
+static bool vesselHasAnyFuel(const World& W, const Vessel& v) {
+    if (W.settings.infiniteFuel) return true;
+    for (size_t i = 0; i < v.comps.size(); i++) {
+        const Component& c = v.comps[i];
+        if (c.func == Func::Rotor) return true;
+        if (c.func == Func::Tank && c.prop != Prop::Monoprop && i < v.prop.size() && v.prop[i] > 1e-9) return true;
+        if (c.func == Func::Engine && v.phys[i].propCap > 0 && i < v.prop.size() && v.prop[i] > 1e-9) return true;
+    }
+    return false;
+}
+
+static void shutOffDryEngines(const World& W, Vessel& v, bool activeStageOnly) {
+    if (v.destroyed || v.debris || W.settings.infiniteFuel) return;
+    if (!v.ignited && v.throttle <= 0.0) return;
+    bool hasFuel = activeStageOnly ? activeStageHasFuel(W, v) : vesselHasAnyFuel(W, v);
+    if (!hasFuel) {
+        v.ignited = false;
+        v.throttle = 0.0;
+        v.tThrust = 0.0;
+        std::fill(v.engLevel.begin(), v.engLevel.end(), 0.f);
+    }
+}
+
 bool thrustPossible(const World& W, const Vessel& v) {
     if (v.sailDeployed && v.sailArea > 0) return true;
     if (roverDrive(W, v) != 0) return true;
@@ -1601,13 +1654,15 @@ bool thrustPossible(const World& W, const Vessel& v) {
         const Component& c = v.comps[i];
         if ((c.func == Func::Rotor || c.func == Func::Jet) && engineFires(v, c) && v.throttle > 0 && enginesOn(c) > 0) {
             if (c.func == Func::Rotor) return true;
+            if (!engineHasFuel(W, v, i)) continue;
             const Body& b = W.U.bodies[v.ref];
             bool air = b.name == "Earth" && b.atmTop > 0 && len(v.r) - b.radius < b.atmTop;
             if (air || (c.def >= 0 && worksWithoutAir(CATALOG.defs[c.def]))) return true;
             continue;
         }
         if (!engineFires(v, c) || c.func != Func::Engine || v.phys[i].thrustVac <= 0 || enginesOn(c) <= 0) continue;
-        if (v.phys[i].propCap > 0 && (v.prop[i] > 0 || W.settings.infiniteFuel)) return true; // solid motor burning
+        if (!engineHasFuel(W, v, i)) continue;
+        if (v.phys[i].propCap > 0) return true; // solid motor burning
         if (v.phys[i].propCap <= 0 && v.throttle > 0) return true;
     }
     return false;
@@ -1623,6 +1678,31 @@ Vec3d gravity(const World& W, const std::vector<BodyState>& S, int ref, const Ve
         a -= d * (U.bodies[j].GM / (d2 * std::sqrt(d2)));
     }
     return a;
+}
+
+// True while a rocket is pre-launch on an Earth launch site or a surface-base launch pad
+// (waiting for its launch/transfer window on ground umbilical power -> zero onboard power consumption).
+static bool onLaunchPadPrelaunch(const World& W, const Vessel& v) {
+    if (!v.landed || v.rolling || v.ignited || v.reachedSpace || v.destroyed || v.debris) return false;
+    if (len(v.landPos) < 1.0) return false;
+    Vec3d up = norm(v.landPos);
+    const Body& b = W.U.bodies[v.ref];
+    if (b.name == "Earth") {
+        for (int s = 0; s < LAUNCH_SITE_COUNT; s++) {
+            double la = LAUNCH_SITES[s].latDeg * DEG, lo = LAUNCH_SITES[s].lonDeg * DEG;
+            Vec3d c{std::cos(la) * std::cos(lo), std::cos(la) * std::sin(lo), std::sin(la)};
+            if (len(up - c) * b.radius < 500.0) return true;
+        }
+    }
+    for (const SurfaceBase& sb : W.bases) {
+        if (sb.body != v.ref) continue;
+        double x = 0, y = 0;
+        if (padOffset(sb, x, y)) {
+            Vec3d c = baseDir(sb, b.radius, x, y);
+            if (len(up - c) * b.radius < 500.0) return true;
+        }
+    }
+    return false;
 }
 
 void pinLanded(World& W, Vessel& v, double t) {
@@ -2410,24 +2490,25 @@ static void numericStep(World& W, Vessel& v, double t0, double h, bool isActive,
     bool shadow = false;
     double flux = starFlux(W, S0, v.ref, v.r, &shadow, nullptr, nullptr);
     double gen = v.genW + v.solarArea * flux;
+    double baseDraw = onLaunchPadPrelaunch(W, v) ? 0.0 : v.drawW;
     double powerFactor = 1;
     if (!W.settings.infiniteFuel && v.charge <= 1e-6) {
         double dem = v.tPowerUse;
-        powerFactor = dem > 0 ? clampd((gen - v.drawW) / std::max(1.0, dem - v.drawW), 0, 1) : 1;
+        powerFactor = dem > 0 ? clampd((gen - baseDraw) / std::max(1.0, dem - baseDraw), 0, 1) : 1;
     }
     double m0 = W.vesselMass(v);
     EngineOut eo = (isActive || v.ignited) ? runEngines(W, v, pres, h, powerFactor) : EngineOut{};
     Vec3d oldCom = v.mp.com;
     updateMassProps(v);
     followCoM(W, v, oldCom, t0);
-    double demand = v.drawW + eo.electricW;
+    double demand = baseDraw + eo.electricW;
     if (W.settings.infiniteFuel) v.charge = v.chargeCap;
     else v.charge = clampd(v.charge + (gen - demand) * h, 0, v.chargeCap);
     v.tPowerGen = gen;
     v.tPowerUse = demand;
     v.tSolarFlux = flux;
     v.tInShadow = shadow;
-    v.tPowerOut = !W.settings.infiniteFuel && v.charge <= 1e-6 && gen < v.drawW;
+    v.tPowerOut = !W.settings.infiniteFuel && v.charge <= 1e-6 && gen < baseDraw;
     v.tFlameout = eo.flameout && !eo.any; // (a dry engine beside burning ones is no flameout)
     v.tThrust = eo.F;
     double m1 = W.vesselMass(v), mAvg = 0.5 * (m0 + m1);
@@ -2641,14 +2722,16 @@ static double advanceVessel(World& W, Vessel& v, double t0, double dt, bool isAc
                 bool shadow = false;
                 double flux = starFlux(W, S0, v.ref, v.r, &shadow, nullptr, nullptr);
                 double gen = v.genW + v.solarArea * flux;
-                v.charge = clampd(v.charge + (gen - v.drawW) * dh, 0, v.chargeCap);
+                double draw = onLaunchPadPrelaunch(W, v) ? 0.0 : v.drawW;
+                v.charge = clampd(v.charge + (gen - draw) * dh, 0, v.chargeCap);
                 v.tPowerGen = gen;
-                v.tPowerUse = v.drawW;
+                v.tPowerUse = draw;
                 v.tSolarFlux = flux;
                 v.tInShadow = shadow;
-                v.tPowerOut = v.charge <= 1e-6 && gen < v.drawW;
+                v.tPowerOut = v.charge <= 1e-6 && gen < draw;
             } else {
                 v.charge = v.chargeCap;
+                v.tPowerUse = 0;
                 v.tPowerOut = false;
             }
             tt = end;
@@ -2829,6 +2912,7 @@ bool World::rewind(double seconds) {
 bool World::startWarpTo(double tTarget) {
     Vessel* v = activeVessel();
     if (!v || v->destroyed || !(tTarget > t + 1.0) || !std::isfinite(tTarget)) return false;
+    shutOffDryEngines(*this, *v, true);
     if (thrustPossible(*this, *v)) {
         toast("Stop the engines before warping to a point", {255, 200, 120, 255});
         return false;
@@ -2881,6 +2965,7 @@ bool World::canJumpTo(double tTarget, std::string* reason) const {
 }
 
 bool World::jumpTo(double tTarget) {
+    for (Vessel& v : vessels) shutOffDryEngines(*this, v, true);
     if (!canJumpTo(tTarget, nullptr)) return false;
     double dt = tTarget - t;
     recordHistory(true);
@@ -2935,18 +3020,21 @@ bool World::jumpTo(double tTarget) {
             bool shadow = false;
             double flux = starFlux(*this, S, v.ref, v.r, &shadow, nullptr, nullptr);
             double gen = v.genW + v.solarArea * flux;
-            if (settings.infiniteFuel || !v.ignited) {
-                // Pre-launch on a pad (umbilical ground power) or infinite fuel: keep full charge across long waits
+            double draw = onLaunchPadPrelaunch(*this, v) ? 0.0 : v.drawW;
+            if (settings.infiniteFuel) {
                 v.charge = v.chargeCap;
+                v.tPowerOut = false;
+            } else if (draw <= 0.0) {
+                v.charge = clampd(v.charge + gen * dt, 0.0, v.chargeCap);
                 v.tPowerOut = false;
             } else {
                 double avgFlux = dt > 3600.0 ? unshadowedFlux(v.ref, v.r) * 0.5 : flux;
                 double avgGen = v.genW + v.solarArea * avgFlux;
-                v.charge = clampd(v.charge + (avgGen - v.drawW) * dt, 0.0, v.chargeCap);
-                v.tPowerOut = v.charge <= 1e-6 && gen < v.drawW;
+                v.charge = clampd(v.charge + (avgGen - draw) * dt, 0.0, v.chargeCap);
+                v.tPowerOut = v.charge <= 1e-6 && gen < draw;
             }
             v.tPowerGen = gen;
-            v.tPowerUse = v.drawW;
+            v.tPowerUse = draw;
             v.tSolarFlux = flux;
             v.tInShadow = shadow;
         } else {
@@ -2985,6 +3073,7 @@ bool World::jumpTo(double tTarget) {
 }
 
 bool World::jumpOrWarpTo(double tTarget) {
+    for (Vessel& v : vessels) shutOffDryEngines(*this, v, true);
     std::string why;
     if (canJumpTo(tTarget, &why)) return jumpTo(tTarget);
     if (!startWarpTo(tTarget)) return false;
@@ -3222,6 +3311,13 @@ void World::update(double realDt) {
         advanceVessel(*this, v, t, flown, false, MAX_SUB * 2);
     }
     t += flown;
+    // Force engines off on any vessel that has zero remaining propellant (keeping multi-stage active vessels
+    // ready to stage when an upper stage still carries fuel)
+    for (int i = 0; i < (int)vessels.size(); i++) {
+        Vessel& v = vessels[i];
+        if (v.destroyed || v.debris) continue;
+        if (i != active || vesselStages(v).size() <= 1) shutOffDryEngines(*this, v, false);
+    }
     refreshStates();
     checkDocking(); // (ports that met this frame latch: the vessels become one)
     recordHistory(false);
