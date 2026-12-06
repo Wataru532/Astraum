@@ -4008,33 +4008,79 @@ void World::checkDocking() {
                 auto tagOf = [](int id, int k) { return (int)(((long long)std::max(id, 0) * 4096 + k) % 2000000000LL) + 1; };
                 if (A.comps[ia].dockTag == 0) A.comps[ia].dockTag = tagOf(A.id, ia);
                 if (b.comps[ib].dockTag == 0) b.comps[ib].dockTag = tagOf(b.id, ib + 2048);
+                if (b.comps[ib].dockTag == A.comps[ia].dockTag) {
+                    int maxTag = 0;
+                    for (const Component& c : A.comps) maxTag = std::max(maxTag, std::max(c.dockTag, c.dockedTo));
+                    for (const Component& c : b.comps) maxTag = std::max(maxTag, std::max(c.dockTag, c.dockedTo));
+                    b.comps[ib].dockTag = maxTag + 1;
+                }
                 A.comps[ia].dockedTo = b.comps[ib].dockTag;
                 b.comps[ib].dockedTo = A.comps[ia].dockTag;
-                int top = 0;
+                // Choose stage & orientation host: prefer the vessel with more stages (so a multi-stage rocket
+                // never has its stages collapsed when a 1-stage lander/ferry docks to it), tie-breaking by mass.
+                size_t nStagesA = vesselStages(A).size();
+                size_t nStagesB = vesselStages(b).size();
+                bool bIsHost = (nStagesB > nStagesA) || (nStagesB == nStagesA && mB > mA);
+                int topA = 0, topB = 0;
                 for (Component& c : A.comps) {
-                    top = std::max(top, c.stage);
+                    topA = std::max(topA, c.stage);
                     if (c.origin == 0) c.origin = A.id;
                 }
-                Vec3d oldCom = A.mp.com;
-                Quatd toA = (A.q.conj() * qB).normalized();
-                for (size_t k = 0; k < b.comps.size(); k++) {
-                    Component c = b.comps[k];
-                    Vec3d world = pa + qB.rotate(c.pos - faceB);
-                    c.pos = oldCom + A.q.conj().rotate(world - A.r);
-                    c.rotDeg = eulerDegOf((toA * c.rot()).toMat());
+                for (Component& c : b.comps) {
+                    topB = std::max(topB, c.stage);
                     if (c.origin == 0) c.origin = b.id;
-                    if (c.stage0 < 0) c.stage0 = c.stage;
-                    c.stage = top; // (with the host's last group: staging never drops a docked module)
-                    A.comps.push_back(c);
-                    A.prop.push_back(k < b.prop.size() ? b.prop[k] : 0.0);
-                    A.heat.push_back(k < b.heat.size() ? b.heat[k] : 0.0);
+                }
+                auto inhibitOpposedEngine = [](Component& c) {
+                    if (c.func == Func::Engine || c.func == Func::Jet || c.func == Func::Rotor) {
+                        Vec3d tdir = c.rot().rotate({0, 0, 1});
+                        if (dot(tdir, Vec3d{0, 0, 1}) < -0.5) {
+                            int ec = std::clamp(engineCount(c), 1, 37);
+                            c.engOff = ec >= 64 ? ~0ull : ((1ull << ec) - 1ull);
+                        }
+                    }
+                };
+                Vec3d oldCom = A.mp.com;
+                Vec3d bOriginWorld = pa - qB.rotate(faceB);
+                if (bIsHost) {
+                    // Keep b's frame and stages intact; transform A into b's frame and park A on b's top stage
+                    Quatd toB = (qB.conj() * A.q).normalized();
+                    for (Component& c : A.comps) {
+                        Vec3d worldA = A.r + A.q.rotate(c.pos - oldCom);
+                        c.pos = qB.conj().rotate(worldA - bOriginWorld);
+                        c.rotDeg = eulerDegOf((toB * c.rot()).toMat());
+                        if (c.stage0 < 0) c.stage0 = c.stage;
+                        c.stage = topB; // (with the host's last group: staging never drops a docked module)
+                        inhibitOpposedEngine(c);
+                    }
+                    for (size_t k = 0; k < b.comps.size(); k++) {
+                        A.comps.push_back(b.comps[k]);
+                        A.prop.push_back(k < b.prop.size() ? b.prop[k] : 0.0);
+                        A.heat.push_back(k < b.heat.size() ? b.heat[k] : 0.0);
+                    }
+                    A.q = qB;
+                    A.ignited = b.ignited;
+                    A.throttle = b.ignited ? b.throttle : 0.0;
+                } else {
+                    Quatd toA = (A.q.conj() * qB).normalized();
+                    for (size_t k = 0; k < b.comps.size(); k++) {
+                        Component c = b.comps[k];
+                        Vec3d world = pa + qB.rotate(c.pos - faceB);
+                        c.pos = oldCom + A.q.conj().rotate(world - A.r);
+                        c.rotDeg = eulerDegOf((toA * c.rot()).toMat());
+                        if (c.stage0 < 0) c.stage0 = c.stage;
+                        c.stage = topA; // (with the host's last group: staging never drops a docked module)
+                        inhibitOpposedEngine(c);
+                        A.comps.push_back(c);
+                        A.prop.push_back(k < b.prop.size() ? b.prop[k] : 0.0);
+                        A.heat.push_back(k < b.heat.size() ? b.heat[k] : 0.0);
+                    }
                 }
                 const Body& bd = U.bodies[A.ref];
                 double mergedCharge = A.charge + b.charge;
                 A.solarDeployed = A.solarDeployed || b.solarDeployed;
                 setupVessel(A, bd.atmTop > 0 && len(A.r) - bd.radius < bd.atmTop);
                 A.charge = clampd(mergedCharge, 0, A.chargeCap);
-                A.r = A.r + A.q.rotate(A.mp.com - oldCom);
+                A.r = bIsHost ? (bOriginWorld + qB.rotate(A.mp.com)) : (A.r + A.q.rotate(A.mp.com - oldCom));
                 A.v = vC;
                 A.w = A.invI * A.q.conj().rotate(LA + LB);
                 awardDocking(A, b);
@@ -4122,12 +4168,6 @@ bool World::undock(Vessel& v, int port) {
         Component c = v.comps[i];
         double pr = i < (int)v.prop.size() ? v.prop[i] : 0.0, ht = i < (int)v.heat.size() ? v.heat[i] : 0.0;
         if (leaves[i]) {
-            if (c.stage0 >= 0) {
-                c.stage = c.stage0;
-                c.stage0 = -1;
-                // Re-enable engines that were automatically inhibited while docked nose-to-nose
-                if ((c.func == Func::Engine || c.func == Func::Jet || c.func == Func::Rotor) && c.engOff != 0 && enginesOn(c) == 0) c.engOff = 0;
-            }
             if (!leaveOrigin) leaveOrigin = c.origin;
             nv.comps.push_back(c);
             nv.prop.push_back(pr);
@@ -4138,6 +4178,54 @@ bool World::undock(Vessel& v, int port) {
             kh.push_back(ht);
         }
     }
+    // Restore original stages & auto-inhibited engines for any side that is now standalone (or promote a new host
+    // if a multi-module side lost its former host).
+    auto restoreDockedStages = [](std::vector<Component>& comps) {
+        if (comps.empty()) return;
+        bool hasDocked = false;
+        for (const Component& c : comps)
+            if (c.func == Func::Docking && c.dockedTo != 0) { hasDocked = true; break; }
+        auto restoreComp = [](Component& c) {
+            if (c.stage0 >= 0) {
+                c.stage = c.stage0;
+                c.stage0 = -1;
+                if ((c.func == Func::Engine || c.func == Func::Jet || c.func == Func::Rotor) && c.engOff != 0 && enginesOn(c) == 0)
+                    c.engOff = 0;
+            }
+        };
+        if (!hasDocked) {
+            for (Component& c : comps) restoreComp(c);
+            return;
+        }
+        bool hasHost = false;
+        for (const Component& c : comps)
+            if (c.stage0 < 0) { hasHost = true; break; }
+        if (!hasHost) {
+            std::map<int, std::set<int>> origStages;
+            std::map<int, int> origCount;
+            for (const Component& c : comps) {
+                origStages[c.origin].insert(c.stage0 >= 0 ? c.stage0 : c.stage);
+                origCount[c.origin]++;
+            }
+            int bestOrig = comps.front().origin;
+            for (const auto& kv : origStages) {
+                bool better = kv.second.size() > origStages[bestOrig].size() ||
+                              (kv.second.size() == origStages[bestOrig].size() && origCount[kv.first] > origCount[bestOrig]);
+                if (better) bestOrig = kv.first;
+            }
+            int hostTop = 0;
+            for (Component& c : comps) {
+                if (c.origin == bestOrig) {
+                    restoreComp(c);
+                    hostTop = std::max(hostTop, c.stage);
+                }
+            }
+            for (Component& c : comps)
+                if (c.origin != bestOrig) c.stage = hostTop;
+        }
+    };
+    restoreDockedStages(nv.comps);
+    restoreDockedStages(keep);
     Vec3d sepDir = leaves[port] ? -v.q.rotate(v.comps[port].rot().toMat() * Vec3d{0, 0, 1}) : v.q.rotate(v.comps[port].rot().toMat() * Vec3d{0, 0, 1});
     if (partner >= 0 && leaves[partner]) sepDir = v.q.rotate(v.comps[port].rot().toMat() * Vec3d{0, 0, 1});
     Vec3d oldCom = v.mp.com;

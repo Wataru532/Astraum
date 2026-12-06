@@ -4634,6 +4634,80 @@ bool dockTestStep(App& app) {
             bool okE = dockedFactory && ePorts == 2 && eUpOn == 1 && eDownOff == 1 && eUndock && ew.vessels.size() == 2;
             std::fprintf(T.log, "dock: live Factory design docked to CAD: dock=%d ports=%d upOn=%d downOff=%d undock=%d vessels=%zu -> %s\n",
                          (int)dockedFactory, ePorts, eUpOn, eDownOff, (int)eUndock, ew.vessels.size(), okE ? "ok" : "FAIL");
+
+            // F: Multi-stage Rocket+CSM docked to 1-stage Lander -> undock (Lander active) -> re-dock -> stages stay separate!
+            Design msd;
+            msd.name = "Two-Stage CSM";
+            for (const char* pid : {"dock_port", "capsule1", "tank_hyper", "eng_ho27", "decoupler", "tank_kerolox", "eng_kv981"})
+                msd.stack.push_back(makeInst(CATALOG.find(pid)));
+            Craft multiHost = craftFromDesign(msd);
+            Craft lander = craftNamed("Crew Ferry");
+            lander.name = "Small Lander";
+            app.craft = multiHost;
+            bool dockedF0 = cadDebugDock(app, lander);
+            World rw;
+            rw.newGame(Settings{});
+            rw.launch(app.craft);
+            Vessel* rv = rw.activeVessel();
+            size_t stagesInit = vesselStages(*rv).size();
+            int fPort0 = -1;
+            for (int i = 0; i < (int)rv->comps.size(); i++)
+                if (rv->comps[i].func == Func::Docking && rv->comps[i].dockedTo != 0) { fPort0 = i; break; }
+            rw.placeInOrbit(*rv, 350e3);
+            rv = rw.activeVessel();
+            bool undockF1 = fPort0 >= 0 && rw.undock(*rv, fPort0);
+            // Active vessel is now the lighter 1-stage Lander; bring it back to 0.20 m from the 2-stage host's port to re-dock
+            Vessel* act = rw.activeVessel();
+            Vessel* hostV = nullptr;
+            for (Vessel& vv : rw.vessels)
+                if (!vv.destroyed && vv.id != act->id) hostV = &vv;
+            bool redockedF = false;
+            size_t stagesAfter = 0;
+            int rdPorts = 0, rdUpOn = 0, rdDownOff = 0, stageAfterSep = -1, portsAfterSep = 0;
+            if (undockF1 && act && hostV) {
+                int pA = -1, pB = -1;
+                for (int i = 0; i < (int)act->comps.size(); i++)
+                    if (act->comps[i].func == Func::Docking && act->comps[i].dockedTo == 0) { pA = i; break; }
+                for (int i = 0; i < (int)hostV->comps.size(); i++)
+                    if (hostV->comps[i].func == Func::Docking && hostV->comps[i].dockedTo == 0) { pB = i; break; }
+                if (pA >= 0 && pB >= 0) {
+                    Vec3d fB = hostV->comps[pB].pos + hostV->comps[pB].rot().toMat() * Vec3d{0, 0, hostV->comps[pB].dims.z * 0.5};
+                    Vec3d nB = norm(hostV->q.rotate(hostV->comps[pB].rot().toMat() * Vec3d{0, 0, 1}));
+                    Vec3d pBWorld = hostV->r + hostV->q.rotate(fB - hostV->mp.com);
+                    Vec3d fA = act->comps[pA].pos + act->comps[pA].rot().toMat() * Vec3d{0, 0, act->comps[pA].dims.z * 0.5};
+                    Vec3d pAWorld = act->r + act->q.rotate(fA - act->mp.com);
+                    act->r = act->r + (pBWorld + nB * 0.20 - pAWorld);
+                    act->v = hostV->v;
+                    act->w = hostV->w;
+                    rw.dockHoldUntil = 0;
+                    size_t compsBefore = act->comps.size();
+                    rw.update(0.05);
+                    act = rw.activeVessel();
+                    redockedF = act && act->comps.size() > compsBefore;
+                    if (redockedF) {
+                        stagesAfter = vesselStages(*act).size();
+                        for (const Component& c : act->comps) {
+                            if (c.func == Func::Docking && c.dockedTo != 0) rdPorts++;
+                            if (c.func == Func::Engine) {
+                                double dz = dot(c.rot().rotate({0, 0, 1}), Vec3d{0, 0, 1});
+                                if (dz > 0.5 && enginesOn(c) > 0) rdUpOn++;
+                                if (dz < -0.5 && enginesOn(c) == 0) rdDownOff++;
+                            }
+                        }
+                        // Ignite & jettison lower stage: upper CSM + docked Lander must survive together!
+                        act->ignited = true;
+                        rw.stage(*act);
+                        act = rw.activeVessel();
+                        stageAfterSep = (int)vesselStages(*act).size();
+                        for (const Component& c : act->comps)
+                            if (c.func == Func::Docking && c.dockedTo != 0) portsAfterSep++;
+                    }
+                }
+            }
+            bool okF = dockedF0 && stagesInit == 2 && undockF1 && redockedF && stagesAfter == 2 &&
+                       rdPorts == 2 && rdUpOn >= 1 && rdDownOff == 1 && stageAfterSep == 1 && portsAfterSep == 2;
+            std::fprintf(T.log, "dock: multi-stage undock+redock+stage: initSt=%zu rd=%d afterSt=%zu ports=%d upOn=%d downOff=%d sepSt=%d sepPorts=%d -> %s\n",
+                         stagesInit, (int)redockedF, stagesAfter, rdPorts, rdUpOn, rdDownOff, stageAfterSep, portsAfterSep, okF ? "ok" : "FAIL");
         }
         W.newGame(Settings{});
         app.gameStarted = true;

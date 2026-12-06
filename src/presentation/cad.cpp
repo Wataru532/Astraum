@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <filesystem>
+#include <set>
 #include "app.hpp"
 #include "screens.hpp"
 #include "session.hpp"
@@ -1446,6 +1447,17 @@ void propertiesPanel(App& app, Rectangle R) {
                 pushUndo(c);
                 k.dockedTo = 0;
                 if (partner >= 0) c.comps[partner].dockedTo = 0;
+                // Restore original stages (stage0) for any module that no longer has docked ports
+                std::set<int> stillDockedOrigins;
+                for (const Component& comp : c.comps)
+                    if (comp.func == Func::Docking && comp.dockedTo != 0 && comp.origin > 0)
+                        stillDockedOrigins.insert(comp.origin);
+                for (Component& comp : c.comps) {
+                    if (comp.stage0 >= 0 && !stillDockedOrigins.count(comp.origin)) {
+                        comp.stage = comp.stage0;
+                        comp.stage0 = -1;
+                    }
+                }
                 dirty = true;
                 app.setStatus(tr("Undocked in editor"));
             }
