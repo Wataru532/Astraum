@@ -368,6 +368,11 @@ struct World {
     int warpToRef = -1;
     bool warpToGround = false; // the warp started on the ground (to a launch window): ends if the vessel lifts off
     bool startWarpTo(double tTarget);
+    // Analytic instant jump to tTarget when every non-debris vessel is safely landed or on a fixed, encounter-free
+    // closed Keplerian orbit (used for Mars/planet launch & transfer windows without waiting minutes of time warp).
+    bool canJumpTo(double tTarget, std::string* reason = nullptr) const;
+    bool jumpTo(double tTarget);
+    bool jumpOrWarpTo(double tTarget);
     // guidance (tutorials): an event is due at this simulation time; time warp slows down ahead of it so
     // that it cannot be skipped (-1: none). Cleared once the time has passed.
     double warpHold = -1;

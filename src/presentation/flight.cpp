@@ -2388,7 +2388,10 @@ void navPanel(App& app, Vessel& av) {
         // (one above the other: the labels are long in some languages)
         sasBtn({r.x + 16, y + 4, r.width - 32, 32}, SAS::Ascent, "SAS Ascent");
         y += 38;
-        if (button({r.x + 16, y + 4, r.width - 32, 32}, "Warp to window", false, dt > 90 && W.warpTo < 0, Icon::Forward)) W.startWarpTo(g.tLaunch - 30);
+        Rectangle wb{r.x + 16, y + 4, r.width - 32, 32};
+        if (button(wb, "Warp to window", false, dt > 90 && W.warpTo < 0, Icon::Forward)) W.jumpOrWarpTo(g.tLaunch - 30);
+        if (CheckCollisionPointRec(GetMousePosition(), wb))
+            tooltip(tr("Jumps directly to just before the window when all vessels are landed or in stable orbit; otherwise uses time warp"));
         y += 44;
     } else if (g.mode == Mode::Transfer) {
         double dt = g.tBurn - W.t;
@@ -2403,7 +2406,7 @@ void navPanel(App& app, Vessel& av) {
         kv("Relative inclination", fmt("%.2f°", g.relIncDeg));
         float bw = (r.width - 40) / 2;
         sasBtn({r.x + 16, y + 4, bw, 32}, SAS::Burn, "SAS Burn");
-        if (button({r.x + 24 + bw, y + 4, bw, 32}, "Warp to burn", false, dt > 90 && W.warpTo < 0, Icon::Forward)) W.startWarpTo(g.tBurn - 60);
+        if (button({r.x + 24 + bw, y + 4, bw, 32}, "Warp to burn", false, dt > 90 && W.warpTo < 0, Icon::Forward)) W.jumpOrWarpTo(g.tBurn - 60);
         y += 44;
     } else if (g.mode == Mode::Coast) {
         text("Coasting to the intercept", r.x + 16, y, 15, col::text, true);
@@ -2590,13 +2593,19 @@ void missionPanel(App& app, Vessel& av) {
             if (button(slot(), "SAS Ascent", av.sas == SAS::Ascent, true, Icon::Rocket)) av.sas = av.sas == SAS::Ascent ? SAS::Stability : SAS::Ascent;
         }
         if (btns & B_WARP_LAUNCH) {
-            if (button(slot(), "Warp to window", false, W.warpTo < 0, Icon::Forward)) W.startWarpTo(m.tLaunch - 20);
+            Rectangle wb = slot();
+            if (button(wb, "Warp to window", false, W.warpTo < 0, Icon::Forward)) W.jumpOrWarpTo(m.tLaunch - 20);
+            if (CheckCollisionPointRec(GetMousePosition(), wb))
+                tooltip(tr("Jumps directly to just before the window when all vessels are landed or in stable orbit; otherwise uses time warp"));
         }
         if (btns & B_BURN) {
             if (button(slot(), "SAS Burn", av.sas == SAS::Burn, true)) av.sas = av.sas == SAS::Burn ? SAS::Stability : SAS::Burn;
         }
         if (btns & B_WARP_BURN) {
-            if (button(slot(), "Warp to burn", false, m.tBurn - now > 90 && W.warpTo < 0, Icon::Forward)) W.startWarpTo(m.tBurn - 60);
+            Rectangle bb = slot();
+            if (button(bb, "Warp to burn", false, m.tBurn - now > 90 && W.warpTo < 0, Icon::Forward)) W.jumpOrWarpTo(m.tBurn - 60);
+            if (CheckCollisionPointRec(GetMousePosition(), bb))
+                tooltip(tr("Jumps directly to just before the burn when all vessels are landed or in stable orbit; otherwise uses time warp"));
         }
         if (btns & B_WARP_ENC) {
             if (button({r.x + 16, y + 4, r.width - 32, 32}, "Warp to the encounter", false, m.tEncounter - now > 120 && W.warpTo < 0, Icon::Forward))

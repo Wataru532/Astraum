@@ -2840,6 +2840,159 @@ bool World::startWarpTo(double tTarget) {
     return true;
 }
 
+bool World::canJumpTo(double tTarget, std::string* reason) const {
+    auto fail = [&](const char* why) {
+        if (reason) *reason = why;
+        return false;
+    };
+    const Vessel* av = (active >= 0 && active < (int)vessels.size()) ? &vessels[active] : nullptr;
+    if (!av || av->destroyed || !(tTarget > t + 1.0) || !std::isfinite(tTarget)) return fail("invalid target time");
+    if (hyper.active) return fail("hyperspace drive is active");
+    if (warpHold > 0 && tTarget > warpHold) return fail("a tutorial step comes first");
+    double dt = tTarget - t;
+    for (const Vessel& v : vessels) {
+        if (v.destroyed || v.debris) continue;
+        if (thrustPossible(*this, v)) return fail("a vessel has engines firing");
+        if (v.rolling) return fail("a vessel is moving on the ground");
+        if (v.landed) continue; // stationary on a rotating body: exact via pinLanded
+        const Body& b = U.bodies[v.ref];
+        double alt = len(v.r) - b.radius;
+        if (b.atmTop > 0 && alt < b.atmTop) return fail("a vessel is inside an atmosphere");
+        Conic c = stateToConic(v.r, v.v, b.GM);
+        if (!c.valid || c.e >= 1.0) return fail("a vessel is on an escape trajectory");
+        double minPe = b.atmTop > 0 ? (b.radius + b.atmTop)
+                                    : (!b.isStar && !b.gasGiant ? (b.radius + ground::maxHeight(v.ref)) : b.radius * 1.05);
+        if (c.pe <= minPe) return fail("a vessel's orbit is not stable");
+        if (b.parent >= 0 && c.ap >= b.soi * 0.98) return fail("a vessel's orbit leaves its sphere of influence");
+        // Verify the closed orbit cannot enter any child body's SOI during [t, tTarget]
+        for (int ch : b.children) {
+            const Body& cb = U.bodies[ch];
+            double chMin = cb.a * (1.0 - cb.e) - cb.soi * 1.05;
+            double chMax = cb.a * (1.0 + cb.e) + cb.soi * 1.05;
+            if (c.ap >= chMin && c.pe <= chMax) {
+                if (dt > c.period * 1.01) return fail("a vessel's orbit crosses a moon or planet's sphere of influence");
+                Encounter enc;
+                if (predictEncounter(U, v.ref, v.r, v.v, t, enc) && enc.tEntry <= dt + 60.0)
+                    return fail("a vessel enters another sphere of influence before the window");
+            }
+        }
+    }
+    return true;
+}
+
+bool World::jumpTo(double tTarget) {
+    if (!canJumpTo(tTarget, nullptr)) return false;
+    double dt = tTarget - t;
+    recordHistory(true);
+    t = tTarget;
+    warpIndex = 0;
+    warpTo = -1;
+    warpToRef = -1;
+    effectiveWarp = 1.0;
+    warpLimitReason.clear();
+    std::vector<BodyState> S;
+    auto unshadowedFlux = [&](int ref, const Vec3d& r) {
+        double tot = 0;
+        for (int s : U.relevant[ref]) {
+            const Body& sb = U.bodies[s];
+            if (!sb.isStar) continue;
+            double dl = len(U.relPos(S, s, ref) - r);
+            if (dl >= 1.0) tot += sb.luminosity / (4 * PI * dl * dl);
+        }
+        return tot;
+    };
+    for (Vessel& v : vessels) {
+        if (v.destroyed) continue;
+        const Body& b = U.bodies[v.ref];
+        if (v.debris) {
+            if (v.landed) {
+                pinLanded(*this, v, tTarget);
+            } else {
+                Conic c = stateToConic(v.r, v.v, b.GM);
+                double minPe = b.atmTop > 0 ? (b.radius + b.atmTop)
+                                            : (!b.isStar && !b.gasGiant ? (b.radius + ground::maxHeight(v.ref)) : b.radius * 1.05);
+                if (!c.valid || c.pe <= minPe || (b.atmTop > 0 && len(v.r) - b.radius < b.atmTop)) {
+                    v.destroyed = true;
+                    v.fate = "Crashed";
+                } else {
+                    keplerPropagate(v.r, v.v, b.GM, dt);
+                }
+            }
+            continue;
+        }
+        v.tThrust = 0;
+        std::fill(v.engLevel.begin(), v.engLevel.end(), 0.f);
+        v.tAccel = 0;
+        v.tDynP = 0;
+        v.tHeatFlux = 0;
+        v.tMach = 0;
+        v.tTorque = {};
+        if (v.landed) {
+            pinLanded(*this, v, tTarget);
+            v.tAlt = std::max(0.0, len(v.r) - b.radius - ground::height(v.ref, v.landPos));
+            for (auto& hh : v.heat) hh = std::max(0.0, hh - 0.12 * dt);
+            U.computeStatesFor(tTarget, U.relevant[v.ref], S);
+            bool shadow = false;
+            double flux = starFlux(*this, S, v.ref, v.r, &shadow, nullptr, nullptr);
+            double gen = v.genW + v.solarArea * flux;
+            if (settings.infiniteFuel || !v.ignited) {
+                // Pre-launch on a pad (umbilical ground power) or infinite fuel: keep full charge across long waits
+                v.charge = v.chargeCap;
+                v.tPowerOut = false;
+            } else {
+                double avgFlux = dt > 3600.0 ? unshadowedFlux(v.ref, v.r) * 0.5 : flux;
+                double avgGen = v.genW + v.solarArea * avgFlux;
+                v.charge = clampd(v.charge + (avgGen - v.drawW) * dt, 0.0, v.chargeCap);
+                v.tPowerOut = v.charge <= 1e-6 && gen < v.drawW;
+            }
+            v.tPowerGen = gen;
+            v.tPowerUse = v.drawW;
+            v.tSolarFlux = flux;
+            v.tInShadow = shadow;
+        } else {
+            keplerPropagate(v.r, v.v, b.GM, dt);
+            v.tAlt = len(v.r) - b.radius;
+            for (auto& hh : v.heat) hh = std::max(0.0, hh - 0.08 * dt);
+            U.computeStatesFor(tTarget, U.relevant[v.ref], S);
+            bool shadow = false;
+            double flux = starFlux(*this, S, v.ref, v.r, &shadow, nullptr, nullptr);
+            double gen = v.genW + v.solarArea * flux;
+            if (!settings.infiniteFuel) {
+                double avgFlux = dt > 3600.0 ? unshadowedFlux(v.ref, v.r) * 0.65 : flux;
+                double avgGen = v.genW + v.solarArea * avgFlux;
+                v.charge = clampd(v.charge + (avgGen - v.drawW) * dt, 0.0, v.chargeCap);
+                v.tPowerOut = v.charge <= 1e-6 && gen < v.drawW;
+            } else {
+                v.charge = v.chargeCap;
+                v.tPowerOut = false;
+            }
+            v.tPowerGen = gen;
+            v.tPowerUse = v.drawW;
+            v.tSolarFlux = flux;
+            v.tInShadow = shadow;
+        }
+    }
+    refreshStates();
+    for (int i = 0; i < (int)vessels.size(); i++) {
+        Vessel& v = vessels[i];
+        if (v.destroyed || v.landed || v.debris) continue;
+        attitudeOnRails(*this, v, 0, true, i == active);
+    }
+    recordHistory(true);
+    toast(trf("Jumped ahead {0} - time warp x1", formatTime(dt)), {150, 200, 255, 255});
+    if (activeVessel()) event(*activeVessel(), SimEvent::WarpArrived);
+    return true;
+}
+
+bool World::jumpOrWarpTo(double tTarget) {
+    std::string why;
+    if (canJumpTo(tTarget, &why)) return jumpTo(tTarget);
+    if (!startWarpTo(tTarget)) return false;
+    if (!why.empty() && tTarget - t > 1800.0)
+        toast(trf("Instant jump unavailable ({0}) - using time warp", tr(why)), {255, 200, 120, 255});
+    return true;
+}
+
 void World::cancelWarpTo(const char* why) {
     warpTo = -1;
     warpToRef = -1;
@@ -3002,7 +3155,7 @@ void World::update(double realDt) {
         bool thrusting = thrustPossible(*this, *av);
         const Body& b = U.bodies[av->ref];
         bool inAtm = b.atmTop > 0 && len(av->r) - b.radius < b.atmTop;
-        if (thrusting || inAtm || av->landed || av->rolling) {
+        if (thrusting || av->rolling || (!av->landed && inAtm)) {
             double h = numericDt(*this, *av);
             if (dtFrame / h > MAX_SUB) {
                 dtFrame = MAX_SUB * h;
@@ -3033,7 +3186,7 @@ void World::update(double realDt) {
                     toast("Time warp stopped: change of the sphere of influence", {150, 200, 255, 255});
                 }
             }
-            attitudeOnRails(*this, *av, dtFrame, warp > 4, true);
+            if (!av->landed) attitudeOnRails(*this, *av, dtFrame, warp > 4, true);
         }
     }
     effectiveWarp = realDt > 0 ? dtFrame / realDt : warp;
@@ -3333,6 +3486,56 @@ void World::setSolarDeployed(Vessel& v, bool on) {
     toast(on ? "Solar panels deployed" : "Solar panels retracted", {150, 200, 255, 255});
 }
 
+// Canonicalize a spacecraft's body frame so local +Z (nose / forward axis used by SAS, navball, and controls)
+// always points AWAY from the open engine nozzle mouth (local -Z = tail / nozzle), while keeping the vessel's
+// exact world-space position, orientation, and angular velocity unchanged.
+// Fixes upside-down undocked landers (docked nose-to-nose) and rotated payloads released from cargo bays.
+static void alignVesselFrameToEngines(Vessel& v) {
+    if (v.comps.empty() || v.landed || v.rotorcraft || v.drivePower > 0) return;
+    int n = (int)v.comps.size();
+    if ((int)v.phys.size() != n) return;
+    auto sumThrust = [&](int pass) {
+        Vec3d s{};
+        for (int i = 0; i < n; i++) {
+            const Component& c = v.comps[i];
+            if (c.func != Func::Engine && c.func != Func::Jet) continue;
+            if (pass == 0 && (c.stage != v.stage || enginesOn(c) == 0)) continue;
+            if (pass == 1 && (c.stage0 >= 0 || enginesOn(c) == 0)) continue;
+            if (pass == 2 && c.stage0 >= 0) continue;
+            s = s + v.phys[i].thrustDir * std::max(v.phys[i].thrustVac, 1.0);
+        }
+        return s;
+    };
+    Vec3d net{};
+    for (int pass = 0; pass < 4 && len(net) < 1e-6; pass++) net = sumThrust(pass);
+    if (len(net) < 1e-6) return;
+    Vec3d tDir = norm(net);
+    double dp = clampd(dot(tDir, Vec3d{0, 0, 1}), -1.0, 1.0);
+    // Already pointing within 45 deg of +Z (keeps canted shuttle engines like 15.5 deg SSME untouched)
+    if (dp > 0.707) return;
+    Quatd qFix;
+    if (dp < -0.9999) {
+        qFix = Quatd::axisAngle({1, 0, 0}, PI);
+    } else {
+        Vec3d ax = norm(cross(tDir, Vec3d{0, 0, 1}));
+        qFix = Quatd::axisAngle(ax, std::acos(dp));
+    }
+    Mat3d Rfix = qFix.toMat();
+    Vec3d oldCom = v.mp.com;
+    for (Component& c : v.comps) {
+        c.pos = Rfix * (c.pos - oldCom);
+        c.rotDeg = eulerDegOf(Rfix * c.rot().toMat());
+    }
+    v.q = (v.q * qFix.conj()).normalized();
+    v.w = qFix.rotate(v.w);
+    auto savedEng = v.engLevel;
+    auto savedJet = v.jetMode;
+    setupVessel(v, false);
+    v.r = v.r + v.q.rotate(v.mp.com);
+    if (savedEng.size() == v.engLevel.size()) v.engLevel = savedEng;
+    if (savedJet.size() == v.jetMode.size()) v.jetMode = savedJet;
+}
+
 void World::stage(Vessel& v) {
     if (v.comps.empty() || v.destroyed) return;
     diag::breadcrumb("stage: %s (%d comps)", v.name.c_str(), (int)v.comps.size());
@@ -3413,6 +3616,7 @@ void World::stage(Vessel& v) {
     } else {
         std::fill(v.engLevel.begin(), v.engLevel.end(), 0.f);
     }
+    if (!v.landed) alignVesselFrameToEngines(v);
     event(v, SimEvent::Stage);
     if (burning) toast("Side boosters separated - core stage still burning", {255, 190, 110, 255});
     else toast(newHas ? "Stage separation - next stage engines off (Space to ignite)" : "Stage separation", {255, 190, 110, 255});
@@ -4083,6 +4287,7 @@ void World::checkDocking() {
                 A.r = bIsHost ? (bOriginWorld + qB.rotate(A.mp.com)) : (A.r + A.q.rotate(A.mp.com - oldCom));
                 A.v = vC;
                 A.w = A.invI * A.q.conj().rotate(LA + LB);
+                alignVesselFrameToEngines(A);
                 awardDocking(A, b);
                 // the joint vessel: counts only if both did, and has done what either did
                 A.earthLaunch = A.earthLaunch && b.earthLaunch;
@@ -4252,6 +4457,7 @@ bool World::undock(Vessel& v, int port) {
     nv.r = v.r + v.q.rotate(off);
     nv.v = v.v + v.q.rotate(cross(v.w, off)) + sepDir * 0.12; // (the latches' springs)
     nv.w = v.w;
+    alignVesselFrameToEngines(nv);
     double share = v.chargeCap > 1e-9 ? clampd(nv.chargeCap / v.chargeCap, 0.0, 1.0) : 0.0;
     nv.charge = clampd(v.charge * share, 0.0, nv.chargeCap);
     double keepCharge = std::max(0.0, v.charge - nv.charge);
@@ -4282,6 +4488,7 @@ bool World::undock(Vessel& v, int port) {
     v.charge = clampd(keepCharge, 0.0, v.chargeCap);
     followCoM(*this, v, oldCom, t);
     v.v = v.v - sepDir * 0.12 * nv.mp.mass / std::max(v.mp.mass, 1.0);
+    alignVesselFrameToEngines(v);
     {
         // the part that stays is named after its heaviest module
         std::map<int, double> mo;
@@ -4404,6 +4611,7 @@ bool World::releasePayload(Vessel& v) {
     nv.r = v.r + v.q.rotate(off);
     nv.v = v.v + v.q.rotate(cross(v.w, off)) + sepDir * 0.3;
     nv.w = v.w;
+    alignVesselFrameToEngines(nv);
     double share = v.chargeCap > 1e-9 ? clampd(nv.chargeCap / v.chargeCap, 0.0, 1.0) : 1.0;
     nv.charge = clampd(v.charge * share, 0.0, nv.chargeCap);
     double keepCharge = std::max(0.0, v.charge - nv.charge);
@@ -4620,6 +4828,7 @@ int World::launchInOrbit(const Craft& craft, int nearId, double dist) {
     } else {
         placeInOrbit(v, 400e3);
     }
+    alignVesselFrameToEngines(v);
     v.sas = SAS::Stability;
     return idx;
 }

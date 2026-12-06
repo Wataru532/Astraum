@@ -4661,10 +4661,14 @@ bool dockTestStep(App& app) {
             Vessel* hostV = nullptr;
             for (Vessel& vv : rw.vessels)
                 if (!vv.destroyed && vv.id != act->id) hostV = &vv;
-            bool redockedF = false;
+            bool redockedF = false, noseAlignedF = false;
             size_t stagesAfter = 0;
             int rdPorts = 0, rdUpOn = 0, rdDownOff = 0, stageAfterSep = -1, portsAfterSep = 0;
             if (undockF1 && act && hostV) {
+                // Verify the undocked upside-down Lander now has its nose (+Z) opposite its open engine nozzle (-Z)
+                for (size_t i = 0; i < act->comps.size(); i++)
+                    if (act->comps[i].func == Func::Engine)
+                        noseAlignedF = dot(act->phys[i].thrustDir, Vec3d{0, 0, 1}) > 0.99;
                 int pA = -1, pB = -1;
                 for (int i = 0; i < (int)act->comps.size(); i++)
                     if (act->comps[i].func == Func::Docking && act->comps[i].dockedTo == 0) { pA = i; break; }
@@ -4704,10 +4708,10 @@ bool dockTestStep(App& app) {
                     }
                 }
             }
-            bool okF = dockedF0 && stagesInit == 2 && undockF1 && redockedF && stagesAfter == 2 &&
+            bool okF = dockedF0 && stagesInit == 2 && undockF1 && noseAlignedF && redockedF && stagesAfter == 2 &&
                        rdPorts == 2 && rdUpOn >= 1 && rdDownOff == 1 && stageAfterSep == 1 && portsAfterSep == 2;
-            std::fprintf(T.log, "dock: multi-stage undock+redock+stage: initSt=%zu rd=%d afterSt=%zu ports=%d upOn=%d downOff=%d sepSt=%d sepPorts=%d -> %s\n",
-                         stagesInit, (int)redockedF, stagesAfter, rdPorts, rdUpOn, rdDownOff, stageAfterSep, portsAfterSep, okF ? "ok" : "FAIL");
+            std::fprintf(T.log, "dock: multi-stage undock+redock+stage: initSt=%zu noseOk=%d rd=%d afterSt=%zu ports=%d upOn=%d downOff=%d sepSt=%d sepPorts=%d -> %s\n",
+                         stagesInit, (int)noseAlignedF, (int)redockedF, stagesAfter, rdPorts, rdUpOn, rdDownOff, stageAfterSep, portsAfterSep, okF ? "ok" : "FAIL");
         }
         W.newGame(Settings{});
         app.gameStarted = true;
@@ -6017,6 +6021,43 @@ bool launchWinTestStep(App& app) {
                 for (double tt = W.t; tt < tMin - 60; tt += 30) best = std::min(best, off(tt));
                 check(best >= std::sin(g.planeOffDeg * DEG) - 1e-4, std::string("no closer pass before the window ") + c.what);
             }
+        }
+        // Instant analytic jump to Mars launch window (allowed with fixed orbits, blocked when any orbit is unfixed)
+        {
+            World jw;
+            jw.newGame(Settings{});
+            int mars = jw.U.find("Mars");
+            int jEarth = jw.U.find("Earth");
+            jw.launchInOrbit(craftNamed("Crew Ferry"), -1, 0);
+            int satIdx = jw.active;
+            Vec3d satR0 = jw.vessels[satIdx].r, satV0 = jw.vessels[satIdx].v;
+            jw.launch(craftFromDesign(builtinTemplates()[0]));
+            Vessel* padV = jw.activeVessel();
+            padV->target = mars;
+            mission::Plan mp = mission::compute(jw, *padV, mars);
+            double tGoal = mp.tLaunch - 20.0;
+            double dtJump = tGoal - jw.t;
+            std::string whyOk;
+            bool can1 = dtJump > 3600.0 && jw.canJumpTo(tGoal, &whyOk);
+            bool jumped = can1 && jw.jumpOrWarpTo(tGoal) && std::fabs(jw.t - tGoal) < 1e-3 && jw.warpTo < 0;
+            Vec3d expR = satR0, expV = satV0;
+            keplerPropagate(expR, expV, jw.U.bodies[jEarth].GM, dtJump);
+            double satErr = len(jw.vessels[satIdx].r - expR);
+            mission::Plan mpAfter = mission::compute(jw, *jw.activeVessel(), mars);
+            bool padCharged = jw.activeVessel()->landed && jw.activeVessel()->charge >= jw.activeVessel()->chargeCap * 0.99;
+            // Now destabilize the satellite into an atmospheric-dipping orbit: instant jump MUST be refused
+            jw.vessels[satIdx].v = jw.vessels[satIdx].v * 0.5;
+            std::string whyBlocked;
+            bool can2 = jw.canJumpTo(jw.t + 10 * DAY, &whyBlocked);
+            double tBeforeFallback = jw.t;
+            bool fallbackStarted = jw.jumpOrWarpTo(jw.t + 10 * DAY);
+            bool fallbackWarped = fallbackStarted && jw.warpTo > 0 && std::fabs(jw.t - tBeforeFallback) < 1e-6;
+            bool okJump = can1 && jumped && satErr < 1.0 && padCharged && (mpAfter.tLaunch - jw.t) <= 60.0 &&
+                          !can2 && !whyBlocked.empty() && fallbackWarped;
+            std::fprintf(T.log, "launchwin: Mars instant jump: dt=%.1fd can1=%d jumped=%d satErr=%.3fm padChg=%d rem=%.0fs can2=%d fallback=%d -> %s\n",
+                         dtJump / DAY, (int)can1, (int)jumped, satErr, (int)padCharged, mpAfter.tLaunch - jw.t, (int)can2, (int)fallbackWarped,
+                         okJump ? "ok" : "FAIL");
+            check(okJump, "instant analytic jump to Mars window and fallback on unfixed orbit");
         }
         // the ISS-like target: warp to the window on the pad, then fly SAS Ascent
         Vessel* a = placeTarget(51.6, 40);
