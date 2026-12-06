@@ -72,7 +72,11 @@ namespace {
 bool openModal = false;
 int openMode = 0;           // open dialog: 0 replace, 1 add, 2 load into payload bay, 3 dock to port
 int dockHostPort = -1;      // specific docking port targeted when opening modal in mode 3 (-1 = auto)
-std::vector<SavedFile> files;
+struct SavedEntry {
+    SavedFile sf;
+    bool isFactory = false; // true = Rocket Factory (.sfd), false = CAD (.sfc)
+};
+std::vector<SavedEntry> files;
 // analysis cache
 std::string analysedText;
 CraftStats stats;
@@ -439,6 +443,353 @@ bool dockCraftToPort(App& app, const Craft& add, int hostPortIdx = -1) {
     return true;
 }
 
+// Partition the current CAD craft into rigid physical assemblies (connected by AABB contact or shared origin,
+// never merging across already-docked port pairs or opposite-facing free docking ports).
+struct CadAssembly {
+    int root = -1;
+    int cluster = -1;            // connected cluster when following existing docked port links
+    std::vector<int> comps;      // indices into C.comps
+    std::vector<int> freePorts;  // indices into C.comps with Func::Docking && dockedTo == 0
+    std::string label;
+    double meanZ = 0;
+    int minStage = 0, maxStage = 0;
+    bool hasUpEngine = false;
+};
+
+std::vector<CadAssembly> cadAssemblies(const Craft& C) {
+    int n = (int)C.comps.size();
+    if (n == 0) return {};
+    struct Box { Vec3d lo, hi; };
+    std::vector<std::vector<Box>> boxes(n);
+    const Vec3d slack{0.08, 0.08, 0.08};
+    for (int i = 0; i < n; i++) {
+        const Component& comp = C.comps[i];
+        int sym = std::clamp(comp.symmetry, 1, 12);
+        Vec3d he = shapeHalfExtent(comp.shape, comp.dims);
+        Mat3d R0 = comp.rot().toMat();
+        boxes[i].reserve(sym);
+        for (int k = 0; k < sym; k++) {
+            Mat3d Rz = sym > 1 ? rotZ(TAU * k / sym) : Mat3d{};
+            Vec3d pos = sym > 1 ? (Rz * comp.pos) : comp.pos;
+            Mat3d R = sym > 1 ? (Rz * R0) : R0;
+            Vec3d e{};
+            for (int a = 0; a < 3; a++) {
+                Vec3d col{R.m[0][a], R.m[1][a], R.m[2][a]};
+                double h = a == 0 ? he.x : a == 1 ? he.y : he.z;
+                e.x += std::fabs(col.x) * h;
+                e.y += std::fabs(col.y) * h;
+                e.z += std::fabs(col.z) * h;
+            }
+            boxes[i].push_back({pos - e - slack, pos + e + slack});
+        }
+    }
+    std::vector<int> parent(n);
+    for (int i = 0; i < n; i++) parent[i] = i;
+    auto findRoot = [&](int x) {
+        while (parent[x] != x) { parent[x] = parent[parent[x]]; x = parent[x]; }
+        return x;
+    };
+    auto unite = [&](int a, int b) {
+        a = findRoot(a);
+        b = findRoot(b);
+        if (a != b) parent[a] = b;
+    };
+    for (int i = 0; i < n; i++) {
+        const Component& ci = C.comps[i];
+        for (int j = i + 1; j < n; j++) {
+            const Component& cj = C.comps[j];
+            bool sameOrig = ci.origin > 0 && ci.origin == cj.origin;
+            bool diffOrig = ci.origin > 0 && cj.origin > 0 && ci.origin != cj.origin;
+            if (diffOrig) continue;
+            if (sameOrig) { unite(i, j); continue; }
+            if (ci.func == Func::Docking && cj.func == Func::Docking) {
+                if (ci.dockedTo != 0 || cj.dockedTo != 0) continue;
+                Vec3d da = ci.rot().rotate({0, 0, 1});
+                Vec3d db = cj.rot().rotate({0, 0, 1});
+                if (dot(da, db) < -0.5) continue; // opposite-facing free ports stay in separate assemblies
+            }
+            bool touch = false;
+            for (const Box& bi : boxes[i]) {
+                for (const Box& bj : boxes[j]) {
+                    if (bi.lo.x <= bj.hi.x && bj.lo.x <= bi.hi.x &&
+                        bi.lo.y <= bj.hi.y && bj.lo.y <= bi.hi.y &&
+                        bi.lo.z <= bj.hi.z && bj.lo.z <= bi.hi.z) {
+                        touch = true;
+                        break;
+                    }
+                }
+                if (touch) break;
+            }
+            if (touch) unite(i, j);
+        }
+    }
+    std::map<int, int> rootToIdx;
+    std::vector<CadAssembly> out;
+    for (int i = 0; i < n; i++) {
+        int r = findRoot(i);
+        auto it = rootToIdx.find(r);
+        if (it == rootToIdx.end()) {
+            int idx = (int)out.size();
+            rootToIdx[r] = idx;
+            CadAssembly a;
+            a.root = r;
+            a.minStage = 1 << 30;
+            out.push_back(a);
+            it = rootToIdx.find(r);
+        }
+        CadAssembly& a = out[it->second];
+        const Component& c = C.comps[i];
+        a.comps.push_back(i);
+        a.meanZ += c.pos.z;
+        a.minStage = std::min(a.minStage, c.stage);
+        a.maxStage = std::max(a.maxStage, c.stage);
+        if (c.func == Func::Docking && c.dockedTo == 0) a.freePorts.push_back(i);
+        if (c.func == Func::Engine || c.func == Func::Jet || c.func == Func::Rotor) {
+            if (dot(c.rot().rotate({0, 0, 1}), Vec3d{0, 0, 1}) > 0.5) a.hasUpEngine = true;
+        }
+    }
+    // Group assemblies that are already linked together via docked ports into rigid clusters
+    int m = (int)out.size();
+    std::vector<int> cpar(m);
+    for (int i = 0; i < m; i++) cpar[i] = i;
+    auto cfind = [&](int x) {
+        while (cpar[x] != x) { cpar[x] = cpar[cpar[x]]; x = cpar[x]; }
+        return x;
+    };
+    for (int i = 0; i < n; i++) {
+        if (C.comps[i].func != Func::Docking || C.comps[i].dockedTo == 0) continue;
+        for (int j = i + 1; j < n; j++) {
+            if (C.comps[j].func == Func::Docking && C.comps[j].dockTag == C.comps[i].dockedTo &&
+                C.comps[j].dockedTo == C.comps[i].dockTag) {
+                int ai = rootToIdx[findRoot(i)], aj = rootToIdx[findRoot(j)];
+                int ra = cfind(ai), rb = cfind(aj);
+                if (ra != rb) cpar[ra] = rb;
+            }
+        }
+    }
+    for (int i = 0; i < m; i++) {
+        CadAssembly& a = out[i];
+        a.cluster = cfind(i);
+        if (!a.comps.empty()) a.meanZ /= a.comps.size();
+        else a.minStage = 0;
+        // Derive a clear human-readable label for this assembly
+        std::string lbl;
+        for (int idx : a.comps) {
+            int og = C.comps[idx].origin;
+            if (og > 0) {
+                auto it = C.moduleNames.find(og);
+                if (it != C.moduleNames.end() && !it->second.empty()) { lbl = it->second; break; }
+            }
+        }
+        if (lbl.empty()) {
+            for (int idx : a.comps)
+                if (C.comps[idx].func == Func::Command && !C.comps[idx].name.empty()) { lbl = tr(C.comps[idx].name); break; }
+        }
+        if (lbl.empty() && !a.freePorts.empty() && !C.comps[a.freePorts[0]].name.empty())
+            lbl = tr(C.comps[a.freePorts[0]].name);
+        if (lbl.empty() && !a.comps.empty()) lbl = tr(C.comps[a.comps[0]].name);
+        a.label = lbl.empty() ? tr("module") : lbl;
+    }
+    return out;
+}
+
+int effectiveDockHostPort(const Craft& C, int explicitPort) {
+    if (explicitPort >= 0 && explicitPort < (int)C.comps.size() &&
+        C.comps[explicitPort].func == Func::Docking && C.comps[explicitPort].dockedTo == 0)
+        return explicitPort;
+    if (sel >= 0 && sel < (int)C.comps.size() &&
+        C.comps[sel].func == Func::Docking && C.comps[sel].dockedTo == 0)
+        return sel;
+    // Default: prefer the topmost free docking port on the launch (lowest-stage / lowest-Z) assembly
+    auto asms = cadAssemblies(C);
+    int bestAsm = -1;
+    for (int i = 0; i < (int)asms.size(); i++) {
+        if (asms[i].freePorts.empty()) continue;
+        if (bestAsm < 0) { bestAsm = i; continue; }
+        const CadAssembly& a = asms[i];
+        const CadAssembly& b = asms[bestAsm];
+        bool better = (a.minStage < b.minStage) ||
+                      (a.minStage == b.minStage && a.hasUpEngine && !b.hasUpEngine) ||
+                      (a.minStage == b.minStage && a.hasUpEngine == b.hasUpEngine && a.meanZ < b.meanZ);
+        if (better) bestAsm = i;
+    }
+    if (bestAsm >= 0) {
+        int bestPort = -1;
+        double bestZ = -1e30;
+        for (int p : asms[bestAsm].freePorts)
+            if (C.comps[p].pos.z > bestZ) { bestZ = C.comps[p].pos.z; bestPort = p; }
+        if (bestPort >= 0) return bestPort;
+    }
+    return -1;
+}
+
+bool factoryHasDockPort(const Design& d) {
+    for (const PartInst& p : d.stack) {
+        if (p.def >= 0 && p.def < (int)CATALOG.defs.size() && CATALOG.defs[p.def].kind == PK::Docking) return true;
+        for (const RadialAttach& ra : p.radial)
+            if (ra.def >= 0 && ra.def < (int)CATALOG.defs.size() && CATALOG.defs[ra.def].kind == PK::Docking) return true;
+    }
+    return false;
+}
+
+// Snap & dock two separate assemblies already present in the current CAD workspace via their free docking ports.
+// Assembly containing portAIdx stays fixed; the rigid cluster containing portBIdx translates/rotates face-to-face.
+bool dockInternalPorts(App& app, int portAIdx, int portBIdx) {
+    Craft& C = app.craft;
+    int n = (int)C.comps.size();
+    if (portAIdx < 0 || portAIdx >= n || portBIdx < 0 || portBIdx >= n || portAIdx == portBIdx) return false;
+    if (C.comps[portAIdx].func != Func::Docking || C.comps[portAIdx].dockedTo != 0) return false;
+    if (C.comps[portBIdx].func != Func::Docking || C.comps[portBIdx].dockedTo != 0) return false;
+
+    auto asms = cadAssemblies(C);
+    int asmA = -1, asmB = -1;
+    for (int i = 0; i < (int)asms.size(); i++) {
+        for (int idx : asms[i].comps) {
+            if (idx == portAIdx) asmA = i;
+            if (idx == portBIdx) asmB = i;
+        }
+    }
+    if (asmA < 0 || asmB < 0 || asms[asmA].cluster == asms[asmB].cluster) {
+        app.setStatus(tr("Both ports belong to the same rigid assembly"));
+        return false;
+    }
+
+    // Collect every assembly in cluster B (moves rigidly together) and cluster A (stays fixed)
+    std::vector<int> fixedComps, moveComps;
+    for (const CadAssembly& a : asms) {
+        if (a.cluster == asms[asmA].cluster) fixedComps.insert(fixedComps.end(), a.comps.begin(), a.comps.end());
+        if (a.cluster == asms[asmB].cluster) moveComps.insert(moveComps.end(), a.comps.begin(), a.comps.end());
+    }
+
+    const Component& portA = C.comps[portAIdx];
+    const Component& portB = C.comps[portBIdx];
+    Mat3d Ra = portA.rot().toMat();
+    Vec3d pa = portA.pos + Ra * Vec3d{0, 0, portA.dims.z * 0.5};
+    Vec3d da = norm(Ra * Vec3d{0, 0, 1});
+    Mat3d Rb = portB.rot().toMat();
+    Vec3d pb = portB.pos + Rb * Vec3d{0, 0, portB.dims.z * 0.5};
+    Vec3d db = norm(Rb * Vec3d{0, 0, 1});
+    Vec3d wantDir = -da;
+
+    Mat3d Ralign{};
+    bool rotated = false;
+    double dp = clampd(dot(db, wantDir), -1.0, 1.0);
+    if (dp < -0.9999) {
+        Vec3d ax = std::fabs(da.z) > 0.9 ? Vec3d{1, 0, 0} : norm(cross(da, Vec3d{0, 0, 1}));
+        Ralign = Quatd::axisAngle(ax, PI).toMat();
+        rotated = true;
+    } else if (dp < 0.9999) {
+        Vec3d ax = norm(cross(db, wantDir));
+        Ralign = Quatd::axisAngle(ax, std::acos(dp)).toMat();
+        rotated = true;
+    }
+    Vec3d delta = pa - pb;
+    bool needExpand = rotated || std::hypot(delta.x, delta.y) > 1e-4;
+    if (needExpand) {
+        size_t extra = 0;
+        for (int idx : moveComps) extra += (size_t)std::clamp(C.comps[idx].symmetry, 1, 12) - 1;
+        if (C.comps.size() + extra > 400) {
+            app.setStatus("Component limit reached (400)");
+            return false;
+        }
+    }
+
+    pushUndo(C);
+    selClear();
+
+    int nextOrigin = 1, nextTag = 1;
+    for (const Component& k : C.comps) {
+        nextOrigin = std::max(nextOrigin, k.origin + 1);
+        nextTag = std::max(nextTag, std::max(k.dockTag, k.dockedTo) + 1);
+    }
+    int originA = C.comps[portAIdx].origin > 0 ? C.comps[portAIdx].origin : nextOrigin++;
+    for (int idx : asms[asmA].comps)
+        if (C.comps[idx].origin == 0) C.comps[idx].origin = originA;
+    int originB = (C.comps[portBIdx].origin > 0 && C.comps[portBIdx].origin != originA) ? C.comps[portBIdx].origin : nextOrigin++;
+    for (int idx : asms[asmB].comps)
+        if (C.comps[idx].origin == 0 || C.comps[idx].origin == originA) C.comps[idx].origin = originB;
+
+    if (!C.moduleNames.count(originA) || C.moduleNames[originA].empty())
+        C.moduleNames[originA] = asms[asmA].label.empty() ? C.name : asms[asmA].label;
+    if (!C.moduleNames.count(originB) || C.moduleNames[originB].empty())
+        C.moduleNames[originB] = asms[asmB].label.empty() ? tr("module") : asms[asmB].label;
+
+    int tagA = C.comps[portAIdx].dockTag > 0 ? C.comps[portAIdx].dockTag : nextTag++;
+    int tagB = C.comps[portBIdx].dockTag > 0 ? C.comps[portBIdx].dockTag : nextTag++;
+    if (tagB == tagA) tagB = nextTag++;
+    C.comps[portAIdx].dockTag = tagA;
+    C.comps[portAIdx].dockedTo = tagB;
+    C.comps[portBIdx].dockTag = tagB;
+    C.comps[portBIdx].dockedTo = tagA;
+
+    std::vector<int> movedIndices = moveComps;
+    if (needExpand) {
+        for (int idx : moveComps) {
+            if (C.comps[idx].symmetry <= 1) continue;
+            Craft one;
+            one.comps.push_back(C.comps[idx]);
+            std::vector<Component> exp = expandCraft(one);
+            C.comps[idx] = exp[0];
+            for (size_t m = 1; m < exp.size(); m++) {
+                if (exp[m].func == Func::Docking) { exp[m].dockTag = 0; exp[m].dockedTo = 0; }
+                C.comps.push_back(exp[m]);
+                movedIndices.push_back((int)C.comps.size() - 1);
+            }
+        }
+        for (int idx : movedIndices) {
+            Component& d = C.comps[idx];
+            freezePlacement(d);
+            d.symmetry = 1;
+            d.pos = pa + Ralign * (d.pos - pb);
+            d.pos = {clampd(d.pos.x, -2000, 2000), clampd(d.pos.y, -2000, 2000), clampd(d.pos.z, -2000, 2000)};
+            d.rotDeg = eulerDegOf(Ralign * d.rot().toMat());
+            selSet.push_back(idx);
+        }
+    } else {
+        for (int idx : movedIndices) {
+            Component& d = C.comps[idx];
+            d.pos = {clampd(d.pos.x + delta.x, -2000, 2000), clampd(d.pos.y + delta.y, -2000, 2000),
+                     clampd(d.pos.z + delta.z, -2000, 2000)};
+            selSet.push_back(idx);
+        }
+    }
+
+    // Align the docked upper/guest cluster's stage with the launch/host cluster's top stage so CAD delta-v matches flight
+    auto clusterStats = [&](const std::vector<int>& idxs, int& minSt, int& maxSt, bool& upEng, double& avgZ) {
+        minSt = 1 << 30; maxSt = 0; upEng = false; avgZ = 0;
+        for (int idx : idxs) {
+            const Component& k = C.comps[idx];
+            minSt = std::min(minSt, k.stage);
+            maxSt = std::max(maxSt, k.stage);
+            avgZ += k.pos.z;
+            if ((k.func == Func::Engine || k.func == Func::Jet || k.func == Func::Rotor) &&
+                dot(k.rot().rotate({0, 0, 1}), Vec3d{0, 0, 1}) > 0.5) upEng = true;
+        }
+        if (!idxs.empty()) avgZ /= idxs.size();
+        else minSt = 0;
+    };
+    int minA, maxA, minB, maxB;
+    bool upA, upB;
+    double zA, zB;
+    clusterStats(fixedComps, minA, maxA, upA, zA);
+    clusterStats(movedIndices, minB, maxB, upB, zB);
+    bool bIsHost = (minB < minA) || (minB == minA && upB && !upA) || (minB == minA && upB == upA && zB < zA);
+    const std::vector<int>& guestComps = bIsHost ? fixedComps : movedIndices;
+    int hostTopStage = bIsHost ? maxB : maxA;
+    for (int idx : guestComps) {
+        Component& d = C.comps[idx];
+        if (d.stage0 < 0) d.stage0 = d.stage;
+        d.stage = hostTopStage;
+    }
+
+    sel = selSet.empty() ? -1 : selSet.back();
+    g_craftGen++;
+    dirty = true;
+    lastChange = GetTime();
+    app.setStatus(trf("Docked {0} to {1}", C.moduleNames[originB], C.comps[portAIdx].name));
+    return true;
+}
+
 double snapLen(double v) { double g = GRID[gridIdx]; return g > 0 ? std::round(v / g) * g : v; }
 double snapAng(double v) { double g = ANGLES[angleIdx]; return g > 0 ? std::round(v / g) * g : v; }
 
@@ -514,8 +865,16 @@ double distToSeg(Vector2 p, Vector2 a, Vector2 b) {
 }
 
 void refreshFiles(App& app) {
-    files = listSavedDesigns(app.designDir, ".sfc", 300);
-    for (auto& s : files) ensureGlyphs(s.name); // (names in another script than the interface language)
+    files.clear();
+    for (auto& s : listSavedDesigns(app.designDir, ".sfc", 300)) {
+        ensureGlyphs(s.name);
+        files.push_back({std::move(s), false});
+    }
+    for (auto& s : listSavedDesigns(app.designDir, ".sfd", 300)) {
+        ensureGlyphs(s.name);
+        files.push_back({std::move(s), true});
+    }
+    ensureGlyphs(app.design.name);
 }
 
 Vec3d placeAbove(const Craft& c) {
@@ -1044,7 +1403,34 @@ void propertiesPanel(App& app, Rectangle R) {
             }
             if (CheckCollisionPointRec(GetMousePosition(), db))
                 tooltip(tr("Aligns docking ports face-to-face so both craft launch docked and can undock in flight"));
-            y += 42;
+            y += 40;
+            // Direct 1-click snap & dock to any other free docking port already in the current CAD workspace
+            auto asms = cadAssemblies(c);
+            int myCluster = -1;
+            for (const CadAssembly& a : asms)
+                for (int idx : a.comps)
+                    if (idx == sel) myCluster = a.cluster;
+            int shown = 0;
+            for (const CadAssembly& a : asms) {
+                if (a.cluster == myCluster || a.freePorts.empty()) continue;
+                for (int pIdx : a.freePorts) {
+                    if (shown >= 4) break;
+                    std::string lbl = a.label;
+                    if (a.freePorts.size() > 1) lbl += " (" + tr(c.comps[pIdx].name) + ")";
+                    Rectangle sb{x, y, w, 32};
+                    if (button(sb, fit(trf("Snap & dock: {0}", lbl), w - 48, 14, true), false, true, Icon::Target, col::good)) {
+                        dockInternalPorts(app, sel, pIdx);
+                        endScroll();
+                        return;
+                    }
+                    if (CheckCollisionPointRec(GetMousePosition(), sb))
+                        tooltip(trf("Snap & dock the CAD assembly ({0} parts) directly to this port",
+                                    std::to_string(a.comps.size())));
+                    y += 36;
+                    shown++;
+                }
+            }
+            y += 4;
         } else {
             int partner = -1;
             for (int j = 0; j < (int)c.comps.size(); j++)
@@ -1943,7 +2329,7 @@ void cadFrame(App& app) {
     ui::setInputBlocked(app.settingsOpen);
     if (openModal) {
         dim();
-        float mw = 760, mh = 560;
+        float mw = 760, mh = 580;
         Rectangle r{(W - mw) / 2, (H - mh) / 2, mw, mh};
         panel(r, Color{20, 26, 36, 252}, 14);
         text(openMode == 0 ? "Open design" : openMode == 2 ? "Load a payload" : openMode == 3 ? "Dock a craft" : "Add a design",
@@ -1977,14 +2363,11 @@ void cadFrame(App& app) {
             if (openMode == 3)
                 text(fit(tr("Aligns docking ports face-to-face so both craft launch docked and can undock in flight"), r.x + mw - 24 - cx, 12), cx + 6, cy + 7, 12, col::faint);
         }
-        float colW = (mw - 72) / 2;
-        float listTop = r.y + 100;
-        text("TEMPLATES", r.x + 24, listTop, 13, col::dim, true);
-        text("SAVED DESIGNS", r.x + 48 + colW, listTop, 13, col::dim, true);
+        int effHostPort = openMode == 3 ? effectiveDockHostPort(C, dockHostPort) : -1;
         // a chosen design: replaces the current one, is added to it, docked to a port, or loaded into the bay
         auto take = [&](const Craft& t, const std::string& loadedMsg) {
             if (openMode == 3) {
-                if (!dockCraftToPort(app, t, dockHostPort)) return;
+                if (!dockCraftToPort(app, t, effHostPort)) return;
                 dockHostPort = -1;
             } else if (openMode == 2) {
                 if (!importIntoBay(app, t)) return;
@@ -2005,6 +2388,87 @@ void cadFrame(App& app) {
             craftBounds(C, cc, rr);
             cam.home(cc, rr);
         };
+
+        // Current workspace items: other separate CAD assemblies (when docking) and the live Rocket Factory design
+        struct WsItem {
+            bool isCadPort = false;
+            int portIdx = -1;
+            bool hasPort = true;
+            std::string badge, title, sub;
+        };
+        std::vector<WsItem> wsItems;
+        if (openMode == 3 && effHostPort >= 0) {
+            auto asms = cadAssemblies(C);
+            int hostCluster = -1;
+            for (const CadAssembly& a : asms)
+                for (int idx : a.comps)
+                    if (idx == effHostPort) hostCluster = a.cluster;
+            for (const CadAssembly& a : asms) {
+                if (a.cluster == hostCluster || a.freePorts.empty()) continue;
+                for (int pIdx : a.freePorts) {
+                    std::string title = a.label;
+                    if (a.freePorts.size() > 1) title += " · " + tr(C.comps[pIdx].name);
+                    std::string sub = trf("{0} parts · Z = {1} m", std::to_string(a.comps.size()), num(a.meanZ, 1));
+                    wsItems.push_back({true, pIdx, true, tr("CAD"), title, sub});
+                }
+            }
+        }
+        if (!app.design.stack.empty()) {
+            bool fHasPort = factoryHasDockPort(app.design);
+            std::string fName = app.design.name.empty() ? tr("Current Factory design") : app.design.name;
+            std::string sub = trf("{0} parts", std::to_string(app.design.stack.size()));
+            if (openMode == 3 && !fHasPort) sub += " · " + tr("No docking port");
+            wsItems.push_back({false, -1, fHasPort, tr("Factory"), fName, sub});
+        }
+
+        float listTop = r.y + 100;
+        if (!wsItems.empty()) {
+            float wsTop = r.y + 98;
+            text("CURRENT WORKSPACE (CAD / FACTORY)", r.x + 24, wsTop, 13, col::dim, true);
+            float wsH = wsItems.size() == 1 ? 46.0f : wsItems.size() == 2 ? 92.0f : 128.0f;
+            Rectangle wr{r.x + 24, wsTop + 20, mw - 48, wsH};
+            float ow = beginScroll(332, wr, wsItems.size() * 46.0f);
+            float wy = wr.y - ow;
+            for (const auto& wi : wsItems) {
+                Rectangle row{wr.x, wy, wr.width - 8, 42};
+                if (rowItem(row, false)) {
+                    if (wi.isCadPort) {
+                        if (dockInternalPorts(app, effHostPort, wi.portIdx)) {
+                            dockHostPort = -1;
+                            openModal = false;
+                            Vec3d cc;
+                            double rr;
+                            craftBounds(C, cc, rr);
+                            cam.home(cc, rr);
+                        }
+                    } else {
+                        Craft fc = craftFromDesign(app.design);
+                        take(fc, trf("Loaded {0}", fc.name));
+                    }
+                }
+                bool dimRow = openMode == 3 && !wi.hasPort;
+                Color icCol = wi.isCadPort ? col::good : (dimRow ? col::faint : col::accent);
+                icon(wi.isCadPort ? Icon::Target : Icon::Factory, {row.x + 10, row.y + 11, 20, 20}, icCol);
+                // Badge pill ([CAD] / [Factory])
+                float bw = measureRaw(wi.badge, 11, true).x + 14;
+                Rectangle pill{row.x + 38, row.y + 11, bw, 20};
+                DrawRectangleRounded(pill, 0.4f, 6, wi.isCadPort ? Color{22, 68, 48, 220} : Color{22, 54, 82, 220});
+                textC(wi.badge, pill, 11, icCol, true);
+                float tx = pill.x + pill.width + 10;
+                float subW = measureRaw(wi.sub, 12).x + 16;
+                textRaw(fitRaw(wi.title, std::max(40.0f, row.x + row.width - tx - subW - 8), 14, true), tx, row.y + 12, 14,
+                        dimRow ? col::dim : col::text, true);
+                textR(wi.sub, row.x + row.width - 12, row.y + 13, 12, dimRow ? col::warn : col::dim);
+                wy += 46;
+            }
+            endScroll();
+            divider(r.x + 24, wr.y + wr.height + 6, mw - 48);
+            listTop = wr.y + wr.height + 14;
+        }
+
+        float colW = (mw - 72) / 2;
+        text("TEMPLATES", r.x + 24, listTop, 13, col::dim, true);
+        text("SAVED DESIGNS", r.x + 48 + colW, listTop, 13, col::dim, true);
         std::vector<Craft> tpl = builtinCrafts();
         for (auto& d : builtinTemplates()) tpl.push_back(craftFromDesign(d));
         Rectangle tr0{r.x + 24, listTop + 24, colW, r.y + mh - 24 - (listTop + 24)};
@@ -2022,18 +2486,30 @@ void cadFrame(App& app) {
         o2 = beginScroll(331, lr, files.size() * 46.0f);
         yy = lr.y - o2;
         std::string toDelete;
-        for (auto& sf : files) {
-            const std::string& f = sf.path;
+        for (auto& fe : files) {
+            const std::string& f = fe.sf.path;
             Rectangle row{lr.x, yy, colW - 46, 42};
-            std::string nm = sf.name.empty() ? std::filesystem::path(f).stem().string() : sf.name; // (the name as saved)
+            std::string nm = fe.sf.name.empty() ? std::filesystem::path(f).stem().string() : fe.sf.name; // (the name as saved)
             if (rowItem(row, false)) {
-                Craft cc;
-                if (loadCraft(cc, f)) take(cc, trf("Loaded {0}", cc.name));
-                else app.setStatus(trf("Could not read {0}", nm));
+                if (fe.isFactory) {
+                    Design d;
+                    if (loadDesign(d, f)) {
+                        Craft cc = craftFromDesign(d);
+                        take(cc, trf("Loaded {0}", cc.name));
+                    } else app.setStatus(trf("Could not read {0}", nm));
+                } else {
+                    Craft cc;
+                    if (loadCraft(cc, f)) take(cc, trf("Loaded {0}", cc.name));
+                    else app.setStatus(trf("Could not read {0}", nm));
+                }
             }
-            text(fit(nm, colW - 70, 15), row.x + 12, row.y + 12, 15, col::text);
+            icon(fe.isFactory ? Icon::Factory : Icon::Cube, {row.x + 8, row.y + 11, 18, 18},
+                 fe.isFactory ? col::accent2 : col::dim);
             static std::string deleteArmed; // first click arms, second click deletes
             bool armed = deleteArmed == f;
+            float rightReserve = armed ? 140.0f : (fe.isFactory ? 66.0f : 12.0f);
+            textRaw(fitRaw(nm, row.width - 34 - rightReserve, 14), row.x + 32, row.y + 12, 14, col::text);
+            if (fe.isFactory && !armed) textR(tr("Factory"), row.x + row.width - 8, row.y + 14, 11, col::accent2);
             if (armed) textR("Click again to delete", lr.x + colW - 48, yy + 14, 12, col::bad);
             if (iconButton({lr.x + colW - 40, yy + 5, 32, 32}, armed ? Icon::Check : Icon::Trash, armed, armed ? "Click again to delete" : "Delete")) {
                 if (armed) { toDelete = f; deleteArmed.clear(); }
@@ -2044,10 +2520,12 @@ void cadFrame(App& app) {
         endScroll();
         if (files.empty()) text("No saved designs yet", lr.x + 12, lr.y + 12, 15, col::faint);
         if (!toDelete.empty()) {
-            std::error_code ec;
-            auto p = std::filesystem::weakly_canonical(toDelete, ec);
-            auto base = std::filesystem::weakly_canonical(app.designDir, ec);
-            if (!ec && p.parent_path() == base && p.extension() == ".sfc") std::filesystem::remove(p, ec);
+            std::error_code ec1, ec2;
+            auto p = std::filesystem::weakly_canonical(pathFromUtf8(toDelete), ec1);
+            auto base = std::filesystem::weakly_canonical(pathFromUtf8(app.designDir), ec2);
+            std::string ext = pathToUtf8(p.extension());
+            if (!ec1 && !ec2 && !p.empty() && p.parent_path() == base && (ext == ".sfc" || ext == ".sfd"))
+                std::filesystem::remove(p, ec1);
             refreshFiles(app);
         }
     }
@@ -2071,6 +2549,7 @@ void cadDebugSelect(const std::vector<int>& s) {
 void cadDebugDuplicate(App& app, bool mirror) { duplicateSelection(app, app.craft, mirror); }
 bool cadDebugImport(App& app, const Craft& c) { return importCraft(app, c); }
 bool cadDebugDock(App& app, const Craft& c) { return dockCraftToPort(app, c); }
+bool cadDebugDockInternal(App& app, int portA, int portB) { return dockInternalPorts(app, portA, portB); }
 bool cadDebugFairing(App& app) { return encloseInFairing(app, app.craft); }
 bool cadDebugIntoBay(App& app, const Craft& c) { return importIntoBay(app, c); }
 std::vector<int> cadDebugSelection() { return selSet; }

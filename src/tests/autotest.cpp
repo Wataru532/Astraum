@@ -68,6 +68,7 @@ void cadDebugSelect(const std::vector<int>& s);
 void cadDebugDuplicate(App& app, bool mirror);
 bool cadDebugImport(App& app, const Craft& c);
 bool cadDebugDock(App& app, const Craft& c);
+bool cadDebugDockInternal(App& app, int portA, int portB);
 std::vector<int> cadDebugSelection();
 void cadDebugOpenDialog(App& app, int mode);
 void cadDebugHome(App& app);
@@ -4546,6 +4547,93 @@ bool dockTestStep(App& app) {
             bool okC = fPorts == 2 && fUndock && fw.vessels.size() == 2;
             std::fprintf(T.log, "dock: pre-docked factory dual-port launch+undock: ports=%d undock=%d vessels=%zu -> %s\n",
                          fPorts, (int)fUndock, fw.vessels.size(), okC ? "ok" : "FAIL");
+
+            // D: Internal CAD workspace snap & dock (two separate assemblies in same CAD scene with a 3 m gap)
+            Craft scene = craftNamed("Crew Ferry");
+            scene.name = "CSM + Lander Scene";
+            int portA = -1;
+            for (int i = 0; i < (int)scene.comps.size(); i++)
+                if (scene.comps[i].func == Func::Docking) { portA = i; break; }
+            double topZ = 0;
+            for (const Component& k : scene.comps) topZ = std::max(topZ, k.pos.z + shapeHalfExtent(k.shape, k.dims).z);
+            Craft upper = craftNamed("Crew Ferry");
+            int portB = -1;
+            Mat3d Rflip = Quatd::axisAngle({1, 0, 0}, PI).toMat();
+            double upPortZ = 0;
+            for (const Component& k : upper.comps)
+                if (k.func == Func::Docking) upPortZ = k.pos.z + k.dims.z * 0.5;
+            for (Component k : expandCraft(upper)) {
+                k.pos = Vec3d{0, 0, topZ + 3.0} + Rflip * (k.pos - Vec3d{0, 0, upPortZ});
+                k.rotDeg = eulerDegOf(Rflip * k.rot().toMat());
+                k.dockTag = k.dockedTo = k.origin = 0;
+                k.stage0 = -1;
+                if (k.func == Func::Docking) portB = (int)scene.comps.size();
+                scene.comps.push_back(k);
+            }
+            app.craft = scene;
+            bool snapped = portA >= 0 && portB >= 0 && cadDebugDockInternal(app, portA, portB);
+            double gapAfter = 999.0;
+            if (snapped) {
+                const Component& paC = app.craft.comps[portA];
+                const Component& pbC = app.craft.comps[portB];
+                Vec3d fa = paC.pos + paC.rot().toMat() * Vec3d{0, 0, paC.dims.z * 0.5};
+                Vec3d fb = pbC.pos + pbC.rot().toMat() * Vec3d{0, 0, pbC.dims.z * 0.5};
+                gapAfter = len(fb - fa);
+            }
+            World iw;
+            iw.newGame(Settings{});
+            iw.launch(app.craft);
+            Vessel* iv = iw.activeVessel();
+            int iPorts = 0, iFirst = -1, iUpOn = 0, iDownOff = 0;
+            for (int i = 0; i < (int)iv->comps.size(); i++) {
+                const Component& c = iv->comps[i];
+                if (c.func == Func::Docking && c.dockedTo != 0) { iPorts++; if (iFirst < 0) iFirst = i; }
+                if (c.func == Func::Engine) {
+                    double dz = dot(c.rot().rotate({0, 0, 1}), Vec3d{0, 0, 1});
+                    if (dz > 0.5 && enginesOn(c) > 0) iUpOn++;
+                    if (dz < -0.5 && enginesOn(c) == 0) iDownOff++;
+                }
+            }
+            iw.placeInOrbit(*iv, 350e3);
+            iv = iw.activeVessel();
+            bool iUndock = iFirst >= 0 && iw.undock(*iv, iFirst);
+            int iReEn = 0;
+            if (iUndock && iw.vessels.size() == 2) {
+                for (const Component& c : iw.vessels.back().comps)
+                    if (c.func == Func::Engine && enginesOn(c) > 0) iReEn++;
+            }
+            bool okD = snapped && gapAfter < 0.01 && iPorts == 2 && iUpOn == 1 && iDownOff == 1 && iUndock &&
+                       iw.vessels.size() == 2 && iReEn == 1;
+            std::fprintf(T.log, "dock: internal CAD snap+launch+undock: snap=%d gap=%.4f ports=%d upOn=%d downOff=%d undock=%d reEn=%d -> %s\n",
+                         (int)snapped, gapAfter, iPorts, iUpOn, iDownOff, (int)iUndock, iReEn, okD ? "ok" : "FAIL");
+
+            // E: Current Rocket Factory design (app.design) docked onto a CAD port
+            app.design = Design{};
+            app.design.name = "Live Factory Lander";
+            for (const char* pid : {"dock_port", "capsule1", "tank_hyper", "eng_ho27"})
+                app.design.stack.push_back(makeInst(CATALOG.find(pid)));
+            app.craft = craftNamed("Crew Ferry");
+            bool dockedFactory = cadDebugDock(app, craftFromDesign(app.design));
+            World ew;
+            ew.newGame(Settings{});
+            ew.launch(app.craft);
+            Vessel* ev = ew.activeVessel();
+            int ePorts = 0, eFirst = -1, eUpOn = 0, eDownOff = 0;
+            for (int i = 0; i < (int)ev->comps.size(); i++) {
+                const Component& c = ev->comps[i];
+                if (c.func == Func::Docking && c.dockedTo != 0) { ePorts++; if (eFirst < 0) eFirst = i; }
+                if (c.func == Func::Engine) {
+                    double dz = dot(c.rot().rotate({0, 0, 1}), Vec3d{0, 0, 1});
+                    if (dz > 0.5 && enginesOn(c) > 0) eUpOn++;
+                    if (dz < -0.5 && enginesOn(c) == 0) eDownOff++;
+                }
+            }
+            ew.placeInOrbit(*ev, 350e3);
+            ev = ew.activeVessel();
+            bool eUndock = eFirst >= 0 && ew.undock(*ev, eFirst);
+            bool okE = dockedFactory && ePorts == 2 && eUpOn == 1 && eDownOff == 1 && eUndock && ew.vessels.size() == 2;
+            std::fprintf(T.log, "dock: live Factory design docked to CAD: dock=%d ports=%d upOn=%d downOff=%d undock=%d vessels=%zu -> %s\n",
+                         (int)dockedFactory, ePorts, eUpOn, eDownOff, (int)eUndock, ew.vessels.size(), okE ? "ok" : "FAIL");
         }
         W.newGame(Settings{});
         app.gameStarted = true;
