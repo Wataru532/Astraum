@@ -1053,9 +1053,15 @@ void renderFlight(App& app, Vessel& av) {
             if (padDrawn && avoidN < 16) {
                 avoidP[avoidN] = padC;
                 avoidR[avoidN++] = std::max(padS * 1.85, 220.0);
-                // Also keep VAB, crawlerway & runway clear of random rocks
+                // Also keep VAB, crawlerway & the entire 3,300 m runway (including spawn at -1300 m) clear of rocks
                 if (avoidN < 16) { avoidP[avoidN] = padC - padE * 340.0; avoidR[avoidN++] = 220.0; }
-                if (avoidN < 16) { avoidP[avoidN] = padC + padN * RUNWAY_Y + padE * 600.0; avoidR[avoidN++] = 900.0; }
+                for (double rx : {-1050.0, 200.0, 1450.0})
+                    if (avoidN < 16) { avoidP[avoidN] = padC + padN * RUNWAY_Y + padE * rx; avoidR[avoidN++] = 700.0; }
+            }
+            if ((av.landed || av.rolling) && !av.destroyed && avoidN < 16) {
+                // Keep rocks from spawning directly underneath a landed/rolling rover or aircraft
+                avoidP[avoidN] = av.r - camRel;
+                avoidR[avoidN++] = std::max(8.0, av.length * 1.1);
             }
             for (const SurfaceBase& sb : W.bases) {
                 if (sb.body != ref || avoidN >= 16) continue;

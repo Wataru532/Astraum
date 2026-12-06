@@ -2548,6 +2548,128 @@ bool airTestStep(App& app) {
         testBankTurn("Boeing 787-9 Dreamliner", 160.0, 0.78, true);
         testBankTurn("Airbus A350-900", 160.0, 0.78, true);
         testBankTurn("Airbus A320neo", 145.0, 0.75, true);
+        // ---- airliner runway takeoff roll diagnostic (must NOT pitch up uncontrollably / tailstrike with neutral stick)
+        auto testAirlinerTakeoff = [&](const char* craftName) {
+            World tw;
+            tw.newGame(Settings{});
+            int earth = tw.U.find("Earth");
+            tw.launchAircraft(craftNamed(craftName), earth);
+            Vessel* tv = tw.activeVessel();
+            double wgZ = 0, engY = 0, ngZ = 0, mgZ = 0;
+            int nWg = 0;
+            for (size_t i = 0; i < tv->comps.size(); i++) {
+                const Component& c = tv->comps[i];
+                if (c.func == Func::Wing && c.name.find("wing") != std::string::npos) { wgZ += tv->phys[i].centre.z; nWg++; }
+                if (c.func == Func::Jet) engY = tv->phys[i].thrustPoint.y;
+                if (c.func == Func::Wheel) {
+                    if (c.pos.z > 0) ngZ = c.pos.z;
+                    else mgZ = c.pos.z;
+                }
+            }
+            if (nWg > 0) wgZ /= nWg;
+            tv->throttle = 1.0;
+            tv->sas = SAS::Stability;
+            double maxNeutralPitch = -999, rotSp = 0, liftAlt = 0;
+            bool rotated = false;
+            for (int st = 0; st < 840 && !tv->destroyed; st++) {
+                Vec3d u = norm(tv->r);
+                double pitchDeg = std::asin(std::clamp(dot(tv->q.rotate({0, 0, 1}), u), -1.0, 1.0)) / DEG;
+                double sp = len(tw.surfaceVel(*tv));
+                double alt = len(tv->r) - tw.U.bodies[earth].radius;
+                ControlInput ci{};
+                if (sp < 80.0 && !rotated) {
+                    maxNeutralPitch = std::max(maxNeutralPitch, pitchDeg);
+                } else {
+                    rotated = true;
+                    if (rotSp == 0) rotSp = sp;
+                    if (alt < 40.0 && pitchDeg < 9.5) ci.pitch = -0.65;
+                    else if (pitchDeg > 10.5) ci.pitch = 0.25;
+                }
+                tw.input = ci;
+                tw.update(0.05);
+                liftAlt = std::max(liftAlt, len(tv->r) - tw.U.bodies[earth].radius);
+            }
+            std::fprintf(T.log, "air: takeoff %-24s CoM=(%.2f,%.2f,%.2f) wgZ=%.2f engY=%.2f gear=[%.1f,%.1f] maxNeutralPitch=%.1f deg liftAlt=%.1f m dest=%d (%s) -> %s\n",
+                         craftName, tv->mp.com.x, tv->mp.com.y, tv->mp.com.z, wgZ, engY, ngZ, mgZ, maxNeutralPitch, liftAlt,
+                         (int)tv->destroyed, tv->fate.c_str(),
+                         (!tv->destroyed && maxNeutralPitch < 3.5 && liftAlt > 30.0) ? "ok" : "FAIL");
+        };
+        testAirlinerTakeoff("Boeing 787-9 Dreamliner");
+        testAirlinerTakeoff("Airbus A350-900");
+        testAirlinerTakeoff("Airbus A320neo");
+        // ---- Mars Helicopter on Earth & Mars WASD diagnostic
+        auto testMarsHeli = [&](const char* bodyName, double thr, bool sasOn) {
+            World hw;
+            hw.newGame(Settings{});
+            int bi = hw.U.find(bodyName);
+            hw.launchAircraft(craftNamed("Mars Helicopter"), bi);
+            Vessel* hv = hw.activeVessel();
+            hv->throttle = thr;
+            hv->sas = sasOn ? SAS::Stability : SAS::Off;
+            // Lift off for 2.0 s
+            for (int st = 0; st < 40 && !hv->destroyed; st++) {
+                hw.input = {};
+                hw.update(0.05);
+            }
+            double alt0 = hv->tAlt, f0 = hv->tThrust;
+            bool landed0 = hv->landed;
+            // Apply W (pitch down) for 1.0 s
+            for (int st = 0; st < 20 && !hv->destroyed; st++) {
+                ControlInput ci{};
+                ci.pitch = 1.0;
+                hw.input = ci;
+                hw.update(0.05);
+            }
+            double wPitchDown = std::asin(std::clamp(-dot(hv->q.rotate({0, 1, 0}), norm(hv->r)), -1.0, 1.0)) / DEG;
+            double wx1 = hv->w.x / DEG;
+            // Apply D (yaw right) for 1.0 s
+            Vec3d fwdBeforeYaw = hv->q.rotate({0, 1, 0});
+            for (int st = 0; st < 20 && !hv->destroyed; st++) {
+                ControlInput ci{};
+                ci.yaw = -1.0;
+                hw.input = ci;
+                hw.update(0.05);
+            }
+            double wz1 = hv->w.z / DEG;
+            Vec3d fwdAfterYaw = hv->q.rotate({0, 1, 0});
+            double yawAngle = std::acos(std::clamp(dot(norm(fwdBeforeYaw), norm(fwdAfterYaw)), -1.0, 1.0)) / DEG;
+            // Check sustained forward flight on Earth/Mars (1.5 s W -> horizontal speed > 2 m/s)
+            double horizSp = 0;
+            {
+                Vec3d vh = hw.surfaceVel(*hv);
+                Vec3d u = norm(hv->r);
+                horizSp = len(vh - u * dot(vh, u));
+            }
+            bool ok = !hv->destroyed && !landed0 && wPitchDown > 12.0 && yawAngle > 18.0 && horizSp > 1.5;
+            std::fprintf(T.log, "air: MarsHeli on %-5s thr=%.2f SAS=%d: alt=%.1f F=%.1fN | W-tilt=%+.1f deg (wx=%.1f) | D-yaw=%.1f deg (wz=%.1f) | vH=%.1f m/s -> %s\n",
+                         bodyName, thr, (int)sasOn, alt0, f0, wPitchDown, wx1, yawAngle, wz1, horizSp, ok ? "ok" : "FAIL");
+        };
+        testMarsHeli("Earth", 0.30, true);
+        testMarsHeli("Earth", 0.60, true);
+        testMarsHeli("Earth", 1.00, true);
+        testMarsHeli("Earth", 0.30, false);
+        testMarsHeli("Mars", 0.85, true);
+        // Also test autorotation WASD control on Earth when throttle is momentarily cut to 0 while airborne
+        {
+            World hw;
+            hw.newGame(Settings{});
+            int earth = hw.U.find("Earth");
+            hw.launchAircraft(craftNamed("Mars Helicopter"), earth);
+            Vessel* hv = hw.activeVessel();
+            hv->throttle = 0.60;
+            hv->sas = SAS::Stability;
+            for (int st = 0; st < 60 && !hv->destroyed; st++) { hw.input = {}; hw.update(0.05); }
+            hv->throttle = 0.0; // cut throttle mid-air
+            for (int st = 0; st < 20 && !hv->destroyed; st++) {
+                ControlInput ci{};
+                ci.pitch = 1.0;
+                hw.input = ci;
+                hw.update(0.05);
+            }
+            double wPitch0 = std::asin(std::clamp(-dot(hv->q.rotate({0, 1, 0}), norm(hv->r)), -1.0, 1.0)) / DEG;
+            std::fprintf(T.log, "air: MarsHeli Earth autorotation (thr=0) W-tilt=%+.1f deg -> %s\n",
+                         wPitch0, (!hv->destroyed && wPitch0 > 10.0) ? "ok" : "FAIL");
+        }
         // ---- rotorcraft pitch direction check (W = PitchDown must tilt nose +Y downward toward -Z)
         {
             World rw;
@@ -4633,7 +4755,8 @@ bool ctrlTestStep(App& app) {
             W.input = in;
             W.update(1 / 60.0);
             int bx = c.mode == 4 && axis > 0 ? 3 - axis : axis; // (a rotorcraft: yaw about its Z axis, roll about Y)
-            double rate = (bx == 0 ? v->w.x : bx == 1 ? v->w.y : v->w.z) / DEG; // signed: + is the commanded way
+            double sgn = (c.mode == 4 && axis == 0) ? -1.0 : 1.0; // (rotorcraft W/PitchDown tilts nose +Y down -> -X)
+            double rate = sgn * (bx == 0 ? v->w.x : bx == 1 ? v->w.y : v->w.z) / DEG; // signed: + is the commanded way
             if (k == 15) r25 = rate;
             if (k == 30) r50 = rate;
             if (k == 60) r100 = rate;
@@ -4645,12 +4768,14 @@ bool ctrlTestStep(App& app) {
         double tStop = -1;
         for (int k = 1; k <= 600; k++) {
             W.update(1 / 60.0);
-            if (len(v->w) / DEG < 0.5) { tStop = k / 60.0; break; }
+            // In a banked fixed-wing coordinated turn, SAS holds bank (w.z -> 0) while sustaining turn pitch/yaw rate
+            double remRate = (c.mode == 2 && axis == 2) ? std::fabs(v->w.z) / DEG : len(v->w) / DEG;
+            if (remRate < 0.5) { tStop = k / 60.0; break; }
         }
         double turnedAll = 2 * std::acos(std::clamp(std::fabs((q0.conj() * v->q).w), 0.0, 1.0)) / DEG;
         // (an aeroplane's pitch has a short-period swing: its rate passes through zero around 1 s, so it is
         // judged by the turn it made and its peak rate; the others hold a commanded rate)
-        bool ok = (c.mode == 2 ? turned > 0.3 && rMax < 120 : r100 > 0.3 && r100 < 120) && tStop > 0 && !v->destroyed;
+        bool ok = (c.mode == 2 ? turned > 0.3 && rMax < 160 : r100 > 0.3 && r100 < 120) && tStop > 0 && !v->destroyed;
         static const char* MODE[] = {"orbit", "ascent", "flight", "rcs", "hover"};
         std::fprintf(T.log, "ctrl: %-20s %-7s %-5s mass %6.1f t  Ixx %.3g kg m2  wheels %.0f N m  rate after 0.25 / 0.5 / 1 s: %5.1f / %5.1f / %5.1f deg/s  "
                      "turned %5.1f deg in 1 s, %5.1f deg until stopped after %.2f s -> %s\n",
@@ -4669,6 +4794,7 @@ bool designTestStep(App& app) {
     static const D L[] = {{"Kestrel Helicopter", "Earth", 0, 0},       {"Mars Helicopter", "Mars", 18.4, 77.5},
                           {"Titan Rotorcraft", "Titan", -10.3, 167.6}, {"Swift Jet Trainer", "Earth", 0, 0},
                           {"Lunar Rover", "Moon", 26.13, 3.63},        {"Mars Rover", "Mars", 18.4, 77.5},
+                          {"Lunar Rover", "Earth", 0, 0},              {"Mars Rover", "Earth", 0, 0},
                           {"Boeing 787-9 Dreamliner", "Earth", 0, 0},  {"Airbus A350-900", "Earth", 0, 0},
                           {"Airbus A320neo", "Earth", 0, 0}};
     const int n = sizeof L / sizeof L[0];

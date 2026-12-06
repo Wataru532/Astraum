@@ -901,6 +901,32 @@ void setupVessel(Vessel& v, bool rebuildAero) {
                 v.drivePower += d.powerUse;
                 v.driveVmax = v.driveVmax > 0 ? std::min(v.driveVmax, d.maxSpeed) : d.maxSpeed;
             }
+        } else if (c.shape == Shape::Loft) {
+            // Sample the real lofted hull profile (respecting nose/tail taper and tail upsweep) so upswept
+            // airliner/spaceplane tailcones don't trigger phantom tailstrikes from a non-upswept ellipsoid box.
+            const Vec3d& d = c.dims;
+            double nose = std::clamp(c.noseLen, 0.02, 0.6), tail = std::clamp(c.tailLen, 0.02, 0.7);
+            if (nose + tail > 0.98) { double q = 0.98 / (nose + tail); nose *= q; tail *= q; }
+            static const double S_SAMPLES[] = {0.0, 0.08, 0.18, 0.30, 0.50, 0.72, 0.88, 1.0};
+            for (double s : S_SAMPLES) {
+                double yc = 0, f = 1;
+                if (s > 1 - nose) {
+                    double t = (1 - s) / nose, e = 1.0 - 0.5 * std::clamp(c.bluff, 0.0, 1.0);
+                    f = std::pow(std::max(0.0, 1 - (1 - t) * (1 - t)), e);
+                } else if (s < tail) {
+                    double t = s / tail, sm = t * t * (3 - 2 * t);
+                    yc = c.upsweep * 0.5 * (1 - sm) * (1 - std::clamp(c.tailR, 0.0, 1.0) * 0.5);
+                    f = c.tailR + (1 - c.tailR) * std::pow(sm, 0.75);
+                }
+                double z = (s - 0.5) * d.z;
+                double y0 = yc * 0.5 * d.y;
+                double ax = 0.5 * f * d.x, ay = 0.5 * f * d.y * (1 - std::fabs(yc));
+                const Vec3d ring[4] = {{0, y0 - ay, z}, {0, y0 + ay, z}, {-ax, y0, z}, {ax, y0, z}};
+                for (const Vec3d& q : ring) {
+                    v.contacts.push_back(c.pos + R * q);
+                    v.contactLeg.push_back(0);
+                }
+            }
         } else {
             std::vector<Vec3d> pts;
             shapeContactPoints(c.shape, c.dims, pts);
@@ -1444,22 +1470,47 @@ EngineOut runEngines(World& W, Vessel& v, double pressure, double dt, double pow
     for (size_t i = 0; i < v.comps.size(); i++) {
         const Component& c = v.comps[i];
         const CompPhys& p = v.phys[i];
-        if ((c.func == Func::Rotor || c.func == Func::Jet) && c.def >= 0 && engineFires(v, c) && v.throttle > 0) {
+        if ((c.func == Func::Rotor || c.func == Func::Jet) && c.def >= 0 && engineFires(v, c)) {
             if (enginesOn(c) <= 0) continue; // switched off by the pilot
             const PartDef& d = CATALOG.defs[c.def];
-            double F = 0;
             if (c.func == Func::Rotor) {
-                double P = p.powerUse * v.throttle * powerFactor;
-                o.electricW += p.powerUse * v.throttle;
                 double A = PI * 0.25 * d.diam * d.diam;
                 double vtip = std::min(230.0, 0.8 * bd.soundSpeed);
                 double tipT = 0.016 * rho * A * vtip * vtip * (d.canopies > 1 ? 1.6 : 1.0);
-                F = rotorThrust(P * 0.92, rho, A * (d.canopies > 1 ? 1.25 : 1.0), dot(vAirB, p.thrustDir), tipT); // 92 % motor
-                // cyclic (rotors) / slipstream over the tail (propellers): control torque
-                double Rr = 0.5 * d.diam;
-                Vec3d lever = p.thrustPoint - v.mp.com;
-                o.gimbalAuth += Vec3d{0.12 * F * Rr + 0.1 * F * std::fabs(lever.z), 0.12 * F * Rr + 0.1 * F * std::fabs(lever.z), 0.05 * F * Rr};
-            } else {
+                double F = 0;
+                if (v.throttle > 0) {
+                    double P = p.powerUse * v.throttle * powerFactor;
+                    o.electricW += p.powerUse * v.throttle;
+                    F = rotorThrust(P * 0.92, rho, A * (d.canopies > 1 ? 1.25 : 1.0), dot(vAirB, p.thrustDir), tipT); // 92 % motor
+                }
+                // cyclic (rotors) / slipstream over the tail (propellers): control torque.
+                // A coaxial/rigid lift rotor retains cyclic control authority via autorotation while airborne in air
+                // even if collective throttle is momentarily cut, and delivers crisp swashplate authority in dense air.
+                double Fctrl = F;
+                if (v.rotorcraft && !v.landed && rho > 0) {
+                    double gLoc = bd.GM / std::max(len2(v.r), 1.0);
+                    Fctrl = std::max(Fctrl, std::min(tipT, 0.45 * v.mp.mass * gLoc));
+                }
+                if (Fctrl > 0) {
+                    double Rr = 0.5 * d.diam;
+                    Vec3d lever = p.thrustPoint - v.mp.com;
+                    double kPR = d.canopies > 1 ? 0.28 : 0.16;
+                    double kYaw = d.canopies > 1 ? 0.12 : 0.06;
+                    o.gimbalAuth += Vec3d{kPR * Fctrl * Rr + 0.14 * Fctrl * std::fabs(lever.z),
+                                          kPR * Fctrl * Rr + 0.14 * Fctrl * std::fabs(lever.z), kYaw * Fctrl * Rr};
+                }
+                if (F <= 0) continue;
+                v.engLevel[i] = (float)std::clamp(v.throttle, 0.05, 1.0);
+                Vec3d f = p.thrustDir * F;
+                o.Fbody += f;
+                o.Tbody += cross(p.thrustPoint - v.mp.com, f);
+                o.F += F;
+                o.any = true;
+                continue;
+            }
+            if (v.throttle <= 0) continue;
+            double F = 0;
+            {
                 // air-breathing engines (and the closed mode of a combined-cycle engine)
                 double qd = 0.5 * rho * dot(vAirB, vAirB);
                 bool lh2 = inf || feedAmount(v, c, Prop::LH2) > 0;
@@ -1877,8 +1928,8 @@ static void rotStep(World& W, Vessel& v, double h, const Vec3d& tauExt, const Ve
     if (control)
         for (int a = 0; a < 3; a++) {
             if (man[a] && !planeSurf) {
-                double cap = a == 2 ? RATE_ROLL : RATE_PY;
-                cap = std::min(cap, std::sqrt(2 * std::max(am[a], 1e-9) * 6 * DEG)); // a weak vessel turns slower, so it can still stop
+                double cap = rotorcraft ? (a == 2 ? 45 * DEG : 30 * DEG) : (a == 2 ? RATE_ROLL : RATE_PY);
+                cap = std::min(cap, std::sqrt(2 * std::max(am[a], 1e-9) * (rotorcraft ? 18 * DEG : 6 * DEG))); // a weak vessel turns slower, so it can still stop
                 wd[a] = inA[a] * cap;
                 drive[a] = true;
             } else if (sasOn && !man[a]) drive[a] = true;
@@ -2118,7 +2169,12 @@ static void checkGround(World& W, Vessel& v, double t) {
         }
         v.rolling = true;
         if (minAlt < 0) v.r = v.r + up * (-minAlt);
-        if (vz < 0) v.v = v.v - up * vz;
+        // For aircraft (rigid tricycle gear), do not cancel vz at the CoM here: groundRoll() runs immediately
+        // after and applies unilateral impulses at the actual wheel contact points, supplying the physical
+        // gravity restoring torque about the main gear during takeoff rolls and touchdowns.
+        // Rovers use independent soft suspension on rough low-gravity terrain (Moon/Mars), so absorb vertical
+        // sink rate smoothly at contact without kicking the chassis into a pitch bounce.
+        if (v.drivePower > 0 && vz < 0) v.v = v.v - up * vz;
         return;
     }
     if (minAlt > 0 || lowest < 0) {
@@ -2236,28 +2292,40 @@ static void groundRoll(World& W, Vessel& v, double h, double t) {
                 if (v.contactLeg[k] == 3 || (v.contactLeg[k] == 2 && v.legsDeployed)) lowest = std::min(lowest, altOf(v.r + v.q.rotate(v.contacts[k] - v.mp.com)));
             if (lowest < 0 && lowest > -5) v.r = v.r + up * (-lowest);
         }
-        // a wheel on the ground that moves down is stopped by an impulse at its contact, on the motion and the
-        // rotation alike: when the elevator lifts the nose, the vessel pivots on its main wheels
+        // a wheel on the ground that moves down is stopped by a unilateral impulse at its contact (PGS solver),
+        // on the motion and the rotation alike: gravity on the CoM ahead of the main wheels keeps the nose wheel
+        // planted against under-wing thrust until the elevator lifts it, and then the vessel pivots on the main wheels
         double m = std::max(v.mp.mass, 1.0);
         Vec3d upB = v.q.conj().rotate(up);
-        for (int it = 0; it < 4; it++)
-            for (size_t k = 0; k < v.contacts.size(); k++) {
-                if (v.contactLeg[k] < 2 || (v.contactLeg[k] == 2 && !v.legsDeployed)) continue;
+        std::vector<int> wIdx;
+        wIdx.reserve(8);
+        for (size_t k = 0; k < v.contacts.size(); k++) {
+            if (v.contactLeg[k] < 2 || (v.contactLeg[k] == 2 && !v.legsDeployed)) continue;
+            Vec3d rk = v.q.rotate(v.contacts[k] - v.mp.com);
+            if (altOf(v.r + rk) <= 0.06) wIdx.push_back((int)k);
+        }
+        std::vector<double> jAcc(wIdx.size(), 0.0);
+        for (int it = 0; it < 12 && !wIdx.empty(); it++)
+            for (size_t wi = 0; wi < wIdx.size(); wi++) {
+                int k = wIdx[wi];
                 Vec3d rkB = v.contacts[k] - v.mp.com;
                 Vec3d rk = v.q.rotate(rkB);
-                if (altOf(v.r + rk) > 0.03) continue;
                 double vk = dot(v.v, up) + dot(cross(v.q.rotate(v.w), rk), up);
-                if (vk >= 0) continue;
                 Vec3d bI = v.invI * cross(rkB, upB);
                 double kk = 1 / m + dot(cross(bI, rkB), upB);
                 if (kk <= 1e-12) continue;
-                double J = -vk / kk;
-                v.v = v.v + up * (J / m);
-                v.w = v.w + bI * J;
+                double dJ = -vk / kk;
+                double jNew = std::max(0.0, jAcc[wi] + dJ);
+                dJ = jNew - jAcc[wi];
+                jAcc[wi] = jNew;
+                if (std::fabs(dJ) < 1e-12) continue;
+                v.v = v.v + up * (dJ / m);
+                v.w = v.w + bI * dJ;
             }
     }
     // the gear keeps the wings level and the vessel upright on the ground
     v.w.z *= std::exp(-h * 4.0);
+    if (v.drivePower > 0) v.w.x *= std::exp(-h * 4.0);
     // nose-wheel steering with the yaw input: the turn follows the rolling speed; less wheel angle when fast
     // a rover's wheels steer at the corners: it also turns slowly on the spot (at its drive speed), as
     // Curiosity and Perseverance do
@@ -2786,14 +2854,28 @@ static void reseatLanded(World& W, Vessel& v) {
             Vec3d c{std::cos(la) * std::cos(lo), std::cos(la) * std::sin(lo), std::sin(la)};
             if (dot(up, c) > std::cos(0.25 * DEG)) return;
         }
+    // For rovers on sloped terrain, align attitude with the local detail terrain slope so uphill wheels never sink
+    if (v.drivePower > 0 && v.hasWheels && !v.rotorcraft) {
+        Vec3d east = len(cross(Vec3d{0, 0, 1}, up)) < 1e-9 ? Vec3d{0, 1, 0} : norm(cross(Vec3d{0, 0, 1}, up));
+        Vec3d north = cross(up, east);
+        double step = 1.5 / std::max(b.radius, 1.0);
+        double dE = (ground::height(v.ref, norm(up + east * step)) - ground::height(v.ref, norm(up - east * step))) / 3.0;
+        double dN = (ground::height(v.ref, norm(up + north * step)) - ground::height(v.ref, norm(up - north * step))) / 3.0;
+        Vec3d surfUp = norm(up - east * dE - north * dN);
+        if (dot(surfUp, up) > 0.85) {
+            Vec3d fwd = v.landQ.rotate({0, 0, 1});
+            fwd = fwd - surfUp * dot(fwd, surfUp);
+            if (len(fwd) > 0.1) v.landQ = Quatd::lookRot(norm(fwd), surfUp);
+        }
+    }
     double minAlt = 1e30;
     for (size_t k = 0; k < v.contacts.size(); k++) {
         if ((v.contactLeg[k] == 1 || v.contactLeg[k] == 2) && !v.legsDeployed) continue; // (folded legs / gear)
         Vec3d p = v.landPos + v.landQ.rotate(v.contacts[k] - v.mp.com);
         minAlt = std::min(minAlt, len(p) - b.radius - ground::height(v.ref, p));
     }
-    if (minAlt > 1e29 || std::fabs(minAlt) < 0.3) return;
-    v.landPos = v.landPos + up * (0.02 - minAlt);
+    if (minAlt > 1e29 || std::fabs(minAlt - 0.015) < 0.02) return;
+    v.landPos = v.landPos + up * (0.015 - minAlt);
     pinLanded(W, v, W.t);
 }
 
@@ -3417,18 +3499,36 @@ int World::launchAircraft(const Craft& craft, int body) {
     }
     v.ref = body;
     double ground = b.radius + ground::height(body, upF);
+    Vec3d surfUp = upF;
+    if (ground::hasRelief(body) && body != earth) {
+        double step = 1.5 / std::max(b.radius, 1.0);
+        double dE = (ground::height(body, norm(upF + east * step)) - ground::height(body, norm(upF - east * step))) / 3.0;
+        double dN = (ground::height(body, norm(upF + north * step)) - ground::height(body, norm(upF - north * step))) / 3.0;
+        Vec3d nLoc = norm(upF - east * dE - north * dN);
+        if (dot(nLoc, upF) > 0.85) surfUp = nLoc;
+    }
     Quatd q;
     double low = 0;
     if (v.hasWheels && !v.rotorcraft) {
-        // nose (+Z) east along the runway, top (+Y) up; the lowest wheel on the ground
-        q = Quatd::lookRot(east, upF);
+        // nose (+Z) east along the runway / local slope, top (+Y) along surface normal; lowest wheel on the ground
+        Vec3d fwdS = norm(east - surfUp * dot(east, surfUp));
+        q = Quatd::lookRot(fwdS, surfUp);
         for (size_t k = 0; k < v.contacts.size(); k++) low = std::min(low, dot(q.rotate(v.contacts[k] - v.mp.com), upF));
     } else {
         // rotorcraft stand upright (+Z up)
         q = Quatd::lookRot(upF, -east);
         for (size_t k = 0; k < v.contacts.size(); k++) low = std::min(low, dot(q.rotate(v.contacts[k] - v.mp.com), upF));
     }
-    v.landPos = upF * (ground - low + 0.02);
+    v.landPos = upF * (ground - low + 0.015);
+    // Refine seat height against the exact terrain elevation at every wheel/leg contact point so no tire sinks on slopes
+    if (ground::hasRelief(body)) {
+        double minAlt = 1e30;
+        for (size_t k = 0; k < v.contacts.size(); k++) {
+            Vec3d p = v.landPos + q.rotate(v.contacts[k] - v.mp.com);
+            minAlt = std::min(minAlt, len(p) - b.radius - ground::height(body, p));
+        }
+        if (minAlt < 1e29) v.landPos = v.landPos + upF * (0.015 - minAlt);
+    }
     v.landQ = q;
     v.landed = true;
     v.rolling = false;

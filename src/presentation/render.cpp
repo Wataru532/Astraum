@@ -4992,19 +4992,46 @@ void drawLaunchPad(const PadSpec& ps, const Mat3d& rot, const Vec3d& origin, con
             box(c, rotY(sgn * 0.62), {sgn * (H * 0.42), 0, H * 0.42}, H * 1.25, slotW * 0.82, 0.7, Color{110, 104, 96, 255});
     }
     {
-        // runway south of the complex (aircraft start here): asphalt, centre line, threshold bars
+        // runway south of the complex (aircraft start here): segmented to follow Earth's spherical curvature so the
+        // asphalt top sits flush at physical alt = +0.015 m (within <1 mm) along the entire 3,300 m strip, preventing
+        // rover wheels, small helicopters, and landing gear from sinking into a flat tangent-plane slab.
         FinScope f(FIN_CONCRETE);
-        double cx = RUNWAY_START_X + RUNWAY_LEN / 2 - 150;
-        box(c, Mat3d{}, {cx, RUNWAY_Y, 0.12}, RUNWAY_LEN + 300, RUNWAY_W, 0.24, Color{62, 64, 66, 255});
-        for (double x = RUNWAY_START_X + 120; x < RUNWAY_START_X + RUNWAY_LEN - 120; x += 60)
-            box(c, Mat3d{}, {x, RUNWAY_Y, 0.25}, 30, 0.9, 0.02, Color{225, 225, 220, 255});
+        const double R_E = 6371000.0;
+        auto rwyTop = [&](double x, double y) { return -(x * x + y * y) / (2.0 * R_E) + 0.015; };
+        const double xMin = RUNWAY_START_X - 300.0, xMax = RUNWAY_START_X + RUNWAY_LEN + 80.0;
+        const int nSeg = 24;
+        const double segLen = (xMax - xMin) / nSeg;
+        for (int s = 0; s < nSeg; s++) {
+            double x0 = xMin + s * segLen, x1 = x0 + segLen, xm = 0.5 * (x0 + x1);
+            double z0 = rwyTop(x0, RUNWAY_Y), z1 = rwyTop(x1, RUNWAY_Y), zm = 0.5 * (z0 + z1);
+            double pitch = -std::atan2(z1 - z0, segLen);
+            box(c, rotY(pitch), {xm, RUNWAY_Y, zm - 0.12}, segLen + 0.5, RUNWAY_W, 0.24, Color{62, 64, 66, 255});
+        }
+        for (double x = RUNWAY_START_X + 120; x < RUNWAY_START_X + RUNWAY_LEN - 120; x += 60) {
+            double z0 = rwyTop(x - 15.0, RUNWAY_Y), z1 = rwyTop(x + 15.0, RUNWAY_Y);
+            double pitch = -std::atan2(z1 - z0, 30.0);
+            box(c, rotY(pitch), {x, RUNWAY_Y, 0.5 * (z0 + z1) + 0.008}, 30, 0.9, 0.014, Color{225, 225, 220, 255});
+        }
         for (int e = 0; e < 2; e++) {
             double x = e == 0 ? RUNWAY_START_X - 60 : RUNWAY_START_X + RUNWAY_LEN + 20;
+            double z0 = rwyTop(x - 15.0, RUNWAY_Y), z1 = rwyTop(x + 15.0, RUNWAY_Y);
+            double pitch = -std::atan2(z1 - z0, 30.0);
             for (int k = -4; k <= 4; k++)
-                if (k != 0) box(c, Mat3d{}, {x, RUNWAY_Y + k * 4.4, 0.25}, 30, 1.8, 0.02, Color{225, 225, 220, 255});
+                if (k != 0)
+                    box(c, rotY(pitch), {x, RUNWAY_Y + k * 4.4, rwyTop(x, RUNWAY_Y + k * 4.4) + 0.008}, 30, 1.8, 0.014,
+                        Color{225, 225, 220, 255});
         }
-        // taxiway to the apron
-        box(c, Mat3d{}, {RUNWAY_START_X + 200, RUNWAY_Y / 2, 0.1}, 23, -RUNWAY_Y - RUNWAY_W, 0.2, Color{70, 72, 74, 255});
+        // taxiway to the apron (segmented along Y to follow curvature)
+        const double txX = RUNWAY_START_X + 200.0;
+        const double ty0 = RUNWAY_Y + RUNWAY_W * 0.5, ty1 = -RUNWAY_W * 0.5;
+        const int nTx = 6;
+        const double txSeg = (ty1 - ty0) / nTx;
+        for (int s = 0; s < nTx; s++) {
+            double y0 = ty0 + s * txSeg, y1 = y0 + txSeg, ym = 0.5 * (y0 + y1);
+            double z0 = rwyTop(txX, y0), z1 = rwyTop(txX, y1), zm = 0.5 * (z0 + z1);
+            double rollX = std::atan2(z1 - z0, txSeg);
+            box(c, rotX(rollX), {txX, ym, zm - 0.10}, 23, txSeg + 0.5, 0.20, Color{70, 72, 74, 255});
+        }
     }
     {
         FinScope f(FIN_METAL);

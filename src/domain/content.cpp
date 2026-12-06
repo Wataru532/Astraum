@@ -434,9 +434,10 @@ std::vector<Craft> builtinCrafts() {
         fus.material = MAT_GOLD_MLI;
         c.comps.push_back(fus);
         c.comps.push_back(box("Bottom optics deck", {0.128, 0.152, 0.014}, {0, 0, 0.123}, 0.03, carbon));
-        c.comps.push_back(cyl("Navigation camera lens", 0.014, 0.012, 0.012, {0, 0.035, 0.114}, {}, 0.01, dark));
-        c.comps.push_back(cyl("Laser altimeter", 0.011, 0.011, 0.012, {0, -0.035, 0.114}, {}, 0.01, metal));
-        c.comps.push_back(cyl("Color camera (RTE)", 0.012, 0.010, 0.018, {0, 0.084, 0.155}, {72, 0, 0}, 0.01, dark));
+        c.comps.push_back(cyl("Navigation camera lens", 0.014, 0.012, 0.012, {0, 0.035, 0.114}, {}, 0.005, dark));
+        c.comps.push_back(cyl("Laser altimeter", 0.011, 0.011, 0.012, {0, -0.035, 0.114}, {}, 0.005, metal));
+        c.comps.push_back(cyl("Color camera (RTE)", 0.012, 0.010, 0.018, {0, 0.084, 0.155}, {72, 0, 0}, 0.002, dark));
+        c.comps.push_back(box("Aft telemetry trim", {0.018, 0.008, 0.014}, {0, -0.084, 0.155}, 0.002, metal));
         // Upper structural collar & flight computer inside MLI box
         c.comps.push_back(cyl("Mast collar", 0.032, 0.024, 0.030, {0, 0, 0.335}, {}, 0.02, metal));
         Component cpu = part(Func::Command, "probe_s");
@@ -896,11 +897,11 @@ std::vector<Craft> builtinCrafts() {
         c.comps.push_back(box("Satcom radome", {1.25, 0.46, 3.4}, {0, 3.10, -4.5}, 85, white));
         c.comps.push_back(ell("Upper beacon", {0.14, 0.14, 0.18}, {0, 3.04, 4.5}, {}, 2, navRed));
         c.comps.push_back(ell("Lower beacon", {0.14, 0.14, 0.18}, {0, -3.32, 0.0}, {}, 2, navRed));
-        // Swept supercritical main wings (360 m2), raked wingtips, flap track canoes, GEnx engines on pylons, tailplanes
+        // Swept supercritical main wings (377 m2), raked wingtips, flap track canoes, GEnx engines on pylons, tailplanes
         const std::vector<Component> body{fus};
         for (int side = -1; side <= 1; side += 2) {
-            Component wg = seatRoot(panel(side > 0 ? "Left wing" : "Right wing", {26.6, 6.55, 0.78}, 0.24, 32,
-                                          {side * 15.8, -0.55, -1.8}, {-92.5, 0, side * 6.0}, 16500, wingGrey),
+            Component wg = seatRoot(panel(side > 0 ? "Left wing" : "Right wing", {26.6, 7.05, 0.78}, 0.24, 32,
+                                          {side * 15.8, -0.55, -1.8}, {-94.2, 0, side * 6.0}, 16500, wingGrey),
                                     body, true);
             wg.flap = 35;
             c.comps.push_back(wg);
@@ -924,14 +925,14 @@ std::vector<Craft> builtinCrafts() {
             c.comps.push_back(eng);
             // Swept horizontal stabilizer
             c.comps.push_back(seatRoot(panel(side > 0 ? "Left tailplane" : "Right tailplane", {9.8, 3.75, 0.36}, 0.35, 34,
-                                             {side * 5.6, 1.65, -26.8}, {-90, 0, side * 7.0}, 1850, wingGrey),
+                                             {side * 5.6, 1.65, -26.8}, {-89.5, 0, side * 7.0}, 1850, wingGrey),
                                        body, true));
         }
         // Large swept Boeing-blue vertical stabilizer & rudder
         c.comps.push_back(seatRoot(panel("Vertical stabilizer and rudder", {10.4, 5.4, 0.48}, 0.34, 40, {0, 6.9, -25.4},
                                          {-90, 0, -90}, 2800, boeingBlue),
                                    body, true));
-        // Flight deck avionics, battery & Jet-A fuel tanks balanced forward of wing aero centre (~52 t fuel -> ~182 t MTOW)
+        // Flight deck avionics, battery & Jet-A fuel tanks balanced forward of wing aero centre (~40 t fuel -> ~168 t TOW)
         Component cock = part(Func::Command, "capsule3");
         cock.name = "Flight deck";
         cock.dims = {1.8, 1.6, 4.5};
@@ -944,23 +945,23 @@ std::vector<Craft> builtinCrafts() {
         Component ctank = makeComponent(Func::Tank);
         ctank.name = "Center & wing fuel tank";
         ctank.prop = Prop::JetFuel;
-        ctank.dims = {1.90, 1.90, 5.7}; // ~52 t Jet-A centered slightly ahead of wings
+        ctank.dims = {1.80, 1.80, 4.9}; // ~40 t Jet-A centered slightly ahead of wings
         ctank.pos = {0, -0.8, 2.2};
         ctank.massOverride = 3200;
         c.comps.push_back(ctank);
-        // Retractable wide-body tricycle landing gear (twin nose tires, 4-wheel main bogies, tyres flush at y = -5.50 m)
+        // Retractable wide-body tricycle landing gear (twin nose tires, 4-wheel main bogies, tyres flush at y = -5.75 m)
         Component ng = part(Func::Wheel, "wheel_heavy");
         ng.rotDeg = {-90, 0, 0};
         ng.name = "Twin Nose gear";
-        ng.dims = {0.16, 0.16, 2.25};
-        ng.pos = {0, -3.80, 24.4};
+        ng.dims = {0.16, 0.16, 2.50};
+        ng.pos = {0, -3.925, 24.4};
         ng.massOverride = 950;
         c.comps.push_back(ng);
         for (int side = -1; side <= 1; side += 2) {
             Component mg = ng;
             mg.name = "Main Bogie gear";
-            mg.dims = {0.20, 0.20, 2.55};
-            mg.pos = {side * 4.9, -3.65, -1.5};
+            mg.dims = {0.20, 0.20, 2.80};
+            mg.pos = {side * 4.9, -3.775, -1.7};
             mg.massOverride = 2800;
             c.comps.push_back(mg);
         }
@@ -975,10 +976,10 @@ std::vector<Craft> builtinCrafts() {
         c.name = "Airbus A350-900";
         const Rgba8 white{245, 247, 250, 255}, wingGrey{216, 220, 226, 255}, airbusNavy{12, 34, 88, 255},
             teal{16, 138, 194, 255}, cowlWhite{238, 241, 246, 255}, navRed{224, 34, 34, 255}, navGrn{34, 212, 84, 255}, zorro{16, 18, 22, 255};
-        Component fus = loft("A350 Fuselage", {5.96, 6.08, 66.8}, {0, 0, 0}, {}, 0.13, 0.24, 0.12, 0.48, 0.62, 0.06, 82000, white);
+        Component fus = loft("A350 Fuselage", {5.96, 6.08, 66.8}, {0, 0, 0}, {}, 0.13, 0.26, 0.12, 0.48, 0.72, 0.06, 82000, white);
         c.comps.push_back(fus);
         c.comps.push_back(loft("Belly fairing", {6.40, 1.65, 21.0}, {0, -2.62, 1.2}, {}, 0.26, 0.34, 0.24, 0, 0.7, 0.45, 2500, wingGrey));
-        c.comps.push_back(cyl("APU exhaust", 0.28, 0.42, 1.2, {0, 1.50, -33.6}, {}, 130, metal));
+        c.comps.push_back(cyl("APU exhaust", 0.28, 0.42, 1.2, {0, 1.68, -33.6}, {}, 130, metal));
         // Iconic 6-pane A350 "Zorro mask" curved cockpit windows
         {
             Vec3d p, n;
@@ -995,8 +996,8 @@ std::vector<Craft> builtinCrafts() {
         c.comps.push_back(ell("Lower beacon", {0.14, 0.14, 0.18}, {0, -3.40, 0.0}, {}, 2, navRed));
         const std::vector<Component> body{fus};
         for (int side = -1; side <= 1; side += 2) {
-            Component wg = seatRoot(panel(side > 0 ? "Left wing" : "Right wing", {29.2, 7.35, 0.84}, 0.23, 32,
-                                          {side * 17.2, -0.52, -2.0}, {-92.5, 0, side * 6.0}, 18800, wingGrey),
+            Component wg = seatRoot(panel(side > 0 ? "Left wing" : "Right wing", {29.2, 8.00, 0.84}, 0.23, 32,
+                                          {side * 17.2, -0.52, -2.0}, {-94.3, 0, side * 6.0}, 18800, wingGrey),
                                     body, true);
             wg.flap = 35;
             c.comps.push_back(wg);
@@ -1021,7 +1022,7 @@ std::vector<Craft> builtinCrafts() {
             eng.color = cowlWhite;
             c.comps.push_back(eng);
             c.comps.push_back(seatRoot(panel(side > 0 ? "Left tailplane" : "Right tailplane", {10.4, 3.95, 0.38}, 0.34, 34,
-                                             {side * 6.0, 1.72, -28.6}, {-90, 0, side * 7.0}, 2050, wingGrey),
+                                             {side * 6.0, 1.72, -28.6}, {-89.5, 0, side * 7.0}, 2050, wingGrey),
                                        body, true));
         }
         c.comps.push_back(seatRoot(panel("Vertical stabilizer and rudder", {11.2, 5.8, 0.52}, 0.35, 39, {0, 7.3, -27.2},
@@ -1039,23 +1040,23 @@ std::vector<Craft> builtinCrafts() {
         Component ctank = makeComponent(Func::Tank);
         ctank.name = "Center & wing fuel tank";
         ctank.prop = Prop::JetFuel;
-        ctank.dims = {2.05, 2.05, 5.9}; // ~63 t Jet-A -> ~206 t MTOW
+        ctank.dims = {1.92, 1.92, 5.1}; // ~47 t Jet-A -> ~190 t TOW
         ctank.pos = {0, -0.8, 2.4};
         ctank.massOverride = 3600;
         c.comps.push_back(ctank);
-        // Retractable wide-body landing gear (tyres flush at y = -5.75 m)
+        // Retractable wide-body landing gear (tyres flush at y = -6.25 m)
         Component ng = part(Func::Wheel, "wheel_heavy");
         ng.rotDeg = {-90, 0, 0};
         ng.name = "Twin Nose gear";
-        ng.dims = {0.17, 0.17, 2.40};
-        ng.pos = {0, -3.975, 26.4};
+        ng.dims = {0.17, 0.17, 2.90};
+        ng.pos = {0, -4.225, 26.4};
         ng.massOverride = 1050;
         c.comps.push_back(ng);
         for (int side = -1; side <= 1; side += 2) {
             Component mg = ng;
             mg.name = "Main Bogie gear";
-            mg.dims = {0.21, 0.21, 2.75};
-            mg.pos = {side * 5.3, -3.80, -1.7};
+            mg.dims = {0.21, 0.21, 3.25};
+            mg.pos = {side * 5.3, -4.05, -1.9};
             mg.massOverride = 3100;
             c.comps.push_back(mg);
         }
@@ -1088,8 +1089,8 @@ std::vector<Craft> builtinCrafts() {
         c.comps.push_back(ell("Lower beacon", {0.10, 0.10, 0.14}, {0, -2.30, 0.0}, {}, 1, navRed));
         const std::vector<Component> body{fus};
         for (int side = -1; side <= 1; side += 2) {
-            Component wg = seatRoot(panel(side > 0 ? "Left wing" : "Right wing", {15.8, 3.85, 0.46}, 0.26, 25,
-                                          {side * 9.5, -0.58, -0.9}, {-92.5, 0, side * 5.0}, 4900, wingGrey),
+            Component wg = seatRoot(panel(side > 0 ? "Left wing" : "Right wing", {15.8, 4.15, 0.46}, 0.26, 25,
+                                          {side * 9.5, -0.58, -0.9}, {-94.2, 0, side * 5.0}, 4900, wingGrey),
                                     body, true);
             wg.flap = 40;
             c.comps.push_back(wg);
@@ -1110,7 +1111,7 @@ std::vector<Craft> builtinCrafts() {
             eng.color = cowlWhite;
             c.comps.push_back(eng);
             c.comps.push_back(seatRoot(panel(side > 0 ? "Left tailplane" : "Right tailplane", {6.2, 2.35, 0.24}, 0.36, 30,
-                                             {side * 3.6, 1.10, -15.8}, {-90, 0, side * 6.0}, 580, wingGrey),
+                                             {side * 3.6, 1.10, -15.8}, {-89.5, 0, side * 6.0}, 580, wingGrey),
                                        body, true));
         }
         c.comps.push_back(seatRoot(panel("Vertical stabilizer and rudder", {6.0, 3.4, 0.32}, 0.34, 36, {0, 4.2, -15.0},
@@ -1128,23 +1129,23 @@ std::vector<Craft> builtinCrafts() {
         Component ctank = makeComponent(Func::Tank);
         ctank.name = "Center & wing fuel tank";
         ctank.prop = Prop::JetFuel;
-        ctank.dims = {1.35, 1.35, 4.2}; // ~19.3 t Jet-A -> ~65 t MTOW
+        ctank.dims = {1.28, 1.28, 3.8}; // ~15.7 t Jet-A -> ~61 t TOW
         ctank.pos = {0, -0.5, 1.3};
         ctank.massOverride = 1200;
         c.comps.push_back(ctank);
-        // Retractable twin-wheel tricycle landing gear (tyres flush at y = -3.70 m)
+        // Retractable twin-wheel tricycle landing gear (tyres flush at y = -3.90 m)
         Component ng = part(Func::Wheel, "wheel");
         ng.rotDeg = {-90, 0, 0};
         ng.name = "Twin Nose gear";
-        ng.dims = {0.11, 0.11, 1.65};
-        ng.pos = {0, -2.525, 13.8};
+        ng.dims = {0.11, 0.11, 1.85};
+        ng.pos = {0, -2.625, 13.8};
         ng.massOverride = 360;
         c.comps.push_back(ng);
         for (int side = -1; side <= 1; side += 2) {
             Component mg = ng;
             mg.name = "Twin Main gear";
-            mg.dims = {0.12, 0.12, 1.95};
-            mg.pos = {side * 3.8, -2.375, -0.9};
+            mg.dims = {0.12, 0.12, 2.15};
+            mg.pos = {side * 3.8, -2.475, -1.0};
             mg.massOverride = 880;
             c.comps.push_back(mg);
         }
