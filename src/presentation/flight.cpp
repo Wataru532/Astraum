@@ -1155,6 +1155,8 @@ void renderFlight(App& app, Vessel& av) {
             cv.chuteReef = v.chuteT < v.chuteReefT ? (float)std::sqrt(v.chuteReefK) : 1.0f;
             cv.flapPos = (float)v.flapPos;
             cv.bayT = (float)v.bayT;
+            cv.wheelDist = v.wheelDist;
+            cv.wheelSteer = v.wheelSteer;
             if (cv.chute) {
                 Vec3d va = W.surfaceVel(v);
                 cv.chuteDir = len(va) > 0.5 ? v.q.conj().rotate(-norm(va)) : v.q.conj().rotate(norm(v.r));
@@ -2837,8 +2839,14 @@ void drawHUD(App& app, Vessel& av) {
             for (const Vessel& o : W.vessels)
                 if (o.id == av.targetVessel && !o.destroyed && o.ref == av.ref) tv = &o;
             std::vector<int> docked;
-            for (int i = 0; i < (int)av.comps.size(); i++)
-                if (av.comps[i].func == Func::Docking && av.comps[i].dockedTo != 0) docked.push_back(i);
+            for (int i = 0; i < (int)av.comps.size(); i++) {
+                if (av.comps[i].func != Func::Docking || av.comps[i].dockedTo == 0) continue;
+                int partner = -1;
+                for (int j = 0; j < (int)av.comps.size(); j++)
+                    if (av.comps[j].func == Func::Docking && av.comps[j].dockTag == av.comps[i].dockedTo) { partner = j; break; }
+                if (partner >= 0 && partner < i) continue; // show each docked port pair once
+                docked.push_back(i);
+            }
             int nd = std::min((int)docked.size(), 4);
             if ((tv || nd > 0) && !(mapMode && selBody >= 0)) {
                 Rectangle tp{sr.x, sr.y + sr.height + 10, sr.width, 0};

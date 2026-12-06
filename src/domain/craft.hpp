@@ -2,6 +2,7 @@
 // rigid-body mass properties and a precomputed aerodynamic coefficient table.
 #pragma once
 #include <cstdint>
+#include <map>
 #include <memory>
 #include <string>
 #include <vector>
@@ -114,6 +115,8 @@ void fairingPieces(const struct Design& d, int i, const std::vector<double>& zb,
 struct Craft {
     std::string name = "New Craft";
     std::vector<Component> comps;
+    // optional names of pre-docked modules keyed by Component::origin (restored on undocking)
+    std::map<int, std::string> moduleNames;
 };
 
 // XYZ Euler angles [deg] of a rotation matrix (the convention of Component::rot)

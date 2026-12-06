@@ -199,6 +199,8 @@ struct CraftVisual {
     const std::vector<Component>* stowed = nullptr;
     float flapPos = 0;      // flap setting position 0..8 (between settings while they move)
     float bayT = 0;         // payload bay doors 0 closed .. 1 open (radiators deployed)
+    double wheelDist = 0;   // cumulative ground distance rolled along +Z [m] (visual tire rotation)
+    float wheelSteer = 0;   // visual steering angle of rover / nose wheels [rad]
     float chuteReef = 1;    // parachute canopy diameter share while reefed
     bool editor = false;    // CAD: windows drawn as panes too (they may lie on no surface yet)
 };

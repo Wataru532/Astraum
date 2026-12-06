@@ -1707,6 +1707,28 @@ Craft craftFromDesign(const Design& d) {
         zb[i] = z;
         z += partGeom(d.stack[i]).height;
     }
+    // Back-to-back docking ports in a factory stack (stack[i] above stack[i+1], both PK::Docking)
+    // form a pre-docked face-to-face joint so both modules launch docked and can undock in flight.
+    std::vector<int> modIdx(n, 0), portTag(n, 0), portPartner(n, 0);
+    std::vector<bool> flipPort(n, false);
+    int curMod = 1, nextTag = 1, pairCount = 0;
+    for (int i = n - 1; i >= 0; i--) {
+        modIdx[i] = curMod;
+        if (i > 0 && CATALOG.defs[d.stack[i].def].kind == PK::Docking && CATALOG.defs[d.stack[i - 1].def].kind == PK::Docking) {
+            int tLo = nextTag++, tHi = nextTag++;
+            portTag[i] = tLo;
+            portPartner[i] = tHi;
+            portTag[i - 1] = tHi;
+            portPartner[i - 1] = tLo;
+            flipPort[i - 1] = true;
+            curMod++;
+            pairCount++;
+        }
+    }
+    if (pairCount > 0) {
+        cr.moduleNames[1] = d.name;
+        for (int m = 2; m <= curMod; m++) cr.moduleNames[m] = d.name + " (" + std::to_string(m) + ")";
+    }
     for (int i = 0; i < n; i++) {
         const PartInst& p = d.stack[i];
         const PartDef& def = CATALOG.defs[p.def];
@@ -1715,13 +1737,17 @@ Craft craftFromDesign(const Design& d) {
         c.name = def.name;
         c.def = p.def;
         c.stage = seg[i];
+        if (pairCount > 0) c.origin = modIdx[i];
         c.shape = Shape::Cylinder;
         c.dims = {std::max(g.rBot, 0.0), std::max(g.rTop, 0.0), g.height};
         c.pos = {0, 0, zb[i] + g.height / 2};
         c.color = def.color;
         c.massOverride = 0;
         if (def.kind == PK::Fairing) {
+            size_t before = cr.comps.size();
             fairingPieces(d, i, zb, seg[i], cr.comps);
+            if (pairCount > 0)
+                for (size_t fi = before; fi < cr.comps.size(); fi++) cr.comps[fi].origin = modIdx[i];
             continue;
         }
         switch (def.kind) {
@@ -1760,7 +1786,14 @@ Craft craftFromDesign(const Design& d) {
         case PK::Reactor: c.func = Func::Reactor; break;
         case PK::Sail: c.func = Func::Sail; break;
         case PK::Hyperdrive: c.func = Func::Hyperdrive; break;
-        case PK::Docking: c.func = Func::Docking; break;
+        case PK::Docking:
+            c.func = Func::Docking;
+            if (portTag[i] > 0) {
+                c.dockTag = portTag[i];
+                c.dockedTo = portPartner[i];
+                if (flipPort[i]) c.rotDeg = {180, 0, 0};
+            }
+            break;
         default:
             c.func = Func::Structure;
             c.hollow = true;
@@ -1784,6 +1817,7 @@ Craft craftFromDesign(const Design& d) {
                 k.hollow = true;
                 k.wall = is.wall;
                 k.stage = seg[i];
+                if (pairCount > 0) k.origin = modIdx[i];
                 k.color = Rgba8{34, 36, 40, 255}; // black thermal-protection coat
                 k.massOverride = is.mass;
                 cr.comps.push_back(k);
@@ -1798,6 +1832,7 @@ Craft craftFromDesign(const Design& d) {
             r.name = rd.name;
             r.def = ra.def;
             r.stage = seg[i];
+            if (pairCount > 0) r.origin = modIdx[i];
             r.symmetry = ra.count;
             r.color = rd.color;
             double a0 = k * 0.4 + ra.angle * DEG;
@@ -1938,6 +1973,8 @@ std::string craftToText(const Craft& c) {
            << k.cargo << " " << Exact{k.rim} << "\n";
         os << "cname " << cleanName(k.name) << "\n";
     }
+    for (const auto& kv : c.moduleNames)
+        if (kv.first > 0 && !kv.second.empty()) os << "mname " << kv.first << " " << cleanName(kv.second) << "\n";
     os << "end\n";
     return os.str();
 }
@@ -2043,6 +2080,14 @@ bool craftFromText(Craft& out, const std::string& text, size_t maxComps) {
             if (!rest.empty() && rest[0] == ' ') rest.erase(0, 1);
             c.comps.back().name = cleanName(rest);
             lastKept = false;
+        } else if (key == "mname") {
+            int oid = 0;
+            if (ls >> oid && oid > 0 && c.moduleNames.size() < maxComps) {
+                std::string rest;
+                std::getline(ls, rest);
+                if (!rest.empty() && rest[0] == ' ') rest.erase(0, 1);
+                if (!rest.empty()) c.moduleNames[oid] = cleanName(rest);
+            }
         } else if (key == "end") break;
     }
     out = c;

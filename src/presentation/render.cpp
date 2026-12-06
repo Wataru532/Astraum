@@ -5966,38 +5966,50 @@ void drawCraft(const CraftVisual& cv, const Mat3d& rot, const Vec3d& origin, con
             double tr = def ? def->diam * 0.5 : 0.35;
             bool isLunarWheel = def && def->id == "wheel_rover";
             bool isMarsWheel = def && def->id == "wheel_mars";
+            // Tire rotation from ground distance rolled (local +X is axle left; +rotX moves tire top +Z forward toward -Y)
+            double spin = tr > 1e-4 ? std::fmod(cv.wheelDist / tr, TAU) : 0.0;
+            // Corner wheel Ackermann steering (rovers: front +steer, rear -steer, middle 0; aircraft: nose gear +steer)
+            double steerLoc = 0.0;
+            if (isLunarWheel || isMarsWheel) {
+                if (k.pos.z > 0.25) steerLoc = cv.wheelSteer;
+                else if (k.pos.z < -0.25) steerLoc = -cv.wheelSteer;
+            } else if (k.pos.z > 0.5 && std::fabs(k.pos.x) < 0.5) {
+                steerLoc = cv.wheelSteer;
+            }
+            Matrix Msteer = MatrixMultiply(toMatrix(rotZ(steerLoc), {0, 0, -h / 2}), Mw);
+            Matrix Mspin = MatrixMultiply(toMatrix(rotZ(steerLoc) * rotX(spin), {0, 0, -h / 2}), Mw);
             if (isLunarWheel) {
                 // Apollo LRV 81.8 cm wire-mesh tire with titanium chevron treads, spun aluminum spokes, gold hubcap
                 double w = 0.23;
-                // Steering knuckle / drive motor housing on top of hub
+                // Steering knuckle / drive motor housing on top of hub (steers with wheel, does not spin)
                 {
                     FinScope mf(FIN_METAL);
-                    lcyl(c, Mw, -h / 2 + tr * 0.15, h * 0.72, 0.042, 0.048, Color{176, 180, 188, col.a}, 0, 0, em);
-                    lcyl(c, Mw, -h / 2 - 0.05, 0.10, 0.075, 0.075, Color{96, 102, 112, col.a}, 0, 0, em);
+                    lcyl(c, Msteer, tr * 0.15, h * 0.72, 0.042, 0.048, Color{176, 180, 188, col.a}, 0, 0, em);
+                    lcyl(c, Msteer, -0.05, 0.10, 0.075, 0.075, Color{96, 102, 112, col.a}, 0, 0, em);
                 }
-                // Woven wire-mesh + titanium chevron tread drum (1:1 UV PBR skin)
+                // Woven wire-mesh + titanium chevron tread drum (1:1 UV PBR skin, spins with ground motion)
                 {
                     FinScope mf(FIN_METAL);
                     SkinScope sk(&g_craftRoverMesh);
                     g_uv = {1.0f, 1.0f};
-                    piece(c, frustum(1, 1), MatrixMultiply(toMatrix(rotY(PI / 2), {-w / 2, 0, -h / 2}, tr, tr, w), Mw), Color{226, 224, 218, col.a}, em);
+                    piece(c, frustum(1, 1), MatrixMultiply(toMatrix(rotY(PI / 2), {-w / 2, 0, 0}, tr, tr, w), Mspin), Color{226, 224, 218, col.a}, em);
                 }
-                // Inner spun-aluminum rim & 8 radial spokes + iconic gold hubcap bumper
+                // Inner spun-aluminum rim & 8 radial spokes + iconic gold hubcap bumper (spins with wheel)
                 {
                     FinScope mf(FIN_METAL);
-                    piece(c, frustum(1, 1), MatrixMultiply(toMatrix(rotY(PI / 2), {-w * 0.44, 0, -h / 2}, tr * 0.76, tr * 0.76, w * 0.88), Mw),
+                    piece(c, frustum(1, 1), MatrixMultiply(toMatrix(rotY(PI / 2), {-w * 0.44, 0, 0}, tr * 0.76, tr * 0.76, w * 0.88), Mspin),
                           Color{44, 46, 52, col.a}, em);
                     for (int sp = 0; sp < 8; sp++) {
                         double a = sp * TAU / 8.0;
                         Mat3d Rs = rotX(a);
-                        Vec3d p = Vec3d{0, std::cos(a) * tr * 0.42, -h / 2 + std::sin(a) * tr * 0.42};
+                        Vec3d p = Vec3d{0, std::cos(a) * tr * 0.42, std::sin(a) * tr * 0.42};
                         g_uv = {0.06f, (float)(tr * 0.56)};
                         g_scale = {(float)(w * 0.35), 0.025f, (float)(tr * 0.56)};
-                        piece(c, cubeMesh, MatrixMultiply(toMatrix(Rs, p, w * 0.35, 0.025, tr * 0.56), Mw), Color{186, 190, 198, col.a}, em);
+                        piece(c, cubeMesh, MatrixMultiply(toMatrix(Rs, p, w * 0.35, 0.025, tr * 0.56), Mspin), Color{186, 190, 198, col.a}, em);
                     }
                     // Gold-anodized hubcap with protective flange on both sides
                     FinScope gf(FIN_FOIL);
-                    piece(c, frustum(0.75, 1.0), MatrixMultiply(toMatrix(rotY(PI / 2), {-w * 0.58, 0, -h / 2}, tr * 0.34, tr * 0.34, w * 1.16), Mw),
+                    piece(c, frustum(0.75, 1.0), MatrixMultiply(toMatrix(rotY(PI / 2), {-w * 0.58, 0, 0}, tr * 0.34, tr * 0.34, w * 1.16), Mspin),
                           Color{228, 178, 56, col.a}, em);
                 }
             } else if (isMarsWheel) {
@@ -6005,40 +6017,40 @@ void drawCraft(const CraftVisual& cv, const Mat3d& rot, const Vec3d& origin, con
                 double w = 0.38;
                 {
                     FinScope mf(FIN_METAL);
-                    // Vertical steering actuator canister + fork yoke straddling wheel
-                    lcyl(c, Mw, -h / 2 + tr * 0.85, h * 0.45, 0.052, 0.058, Color{192, 196, 202, col.a}, 0, 0, em);
-                    lcyl(c, Mw, -h / 2 + tr * 1.10, 0.14, 0.075, 0.075, Color{218, 214, 202, col.a}, 0, 0, em);
+                    // Vertical steering actuator canister + fork yoke straddling wheel (steers with wheel, does not spin)
+                    lcyl(c, Msteer, tr * 0.85, h * 0.45, 0.052, 0.058, Color{192, 196, 202, col.a}, 0, 0, em);
+                    lcyl(c, Msteer, tr * 1.10, 0.14, 0.075, 0.075, Color{218, 214, 202, col.a}, 0, 0, em);
                     for (int s = -1; s <= 1; s += 2) {
                         g_uv = {0.04f, (float)(tr * 1.05)};
                         g_scale = {0.035f, 0.055f, (float)(tr * 1.05)};
-                        piece(c, cubeMesh, MatrixMultiply(toMatrix(Mat3d{}, {s * (w * 0.56), 0, -h / 2 + tr * 0.50}, 0.035, 0.055, tr * 1.05), Mw),
+                        piece(c, cubeMesh, MatrixMultiply(toMatrix(Mat3d{}, {s * (w * 0.56), 0, tr * 0.50}, 0.035, 0.055, tr * 1.05), Msteer),
                               Color{174, 178, 186, col.a}, em);
                     }
                 }
-                // Anodized sinusoidal-cleat aluminum drum (1:1 UV PBR skin)
+                // Anodized sinusoidal-cleat aluminum drum (1:1 UV PBR skin, spins with ground motion)
                 {
                     FinScope mf(FIN_METAL);
                     SkinScope sk(&g_craftMarsWheel);
                     g_uv = {1.0f, 1.0f};
-                    piece(c, frustum(1, 1), MatrixMultiply(toMatrix(rotY(PI / 2), {-w / 2, 0, -h / 2}, tr, tr, w), Mw), Color{220, 218, 214, col.a}, em);
+                    piece(c, frustum(1, 1), MatrixMultiply(toMatrix(rotY(PI / 2), {-w / 2, 0, 0}, tr, tr, w), Mspin), Color{220, 218, 214, col.a}, em);
                 }
-                // Recessed wheel cavity + 6 curved titanium flexure spokes + central drive hub
+                // Recessed wheel cavity + 6 curved titanium flexure spokes + central drive hub (spins with wheel)
                 {
                     FinScope mf(FIN_METAL);
-                    piece(c, frustum(1, 1), MatrixMultiply(toMatrix(rotY(PI / 2), {-w * 0.44, 0, -h / 2}, tr * 0.82, tr * 0.82, w * 0.88), Mw),
+                    piece(c, frustum(1, 1), MatrixMultiply(toMatrix(rotY(PI / 2), {-w * 0.44, 0, 0}, tr * 0.82, tr * 0.82, w * 0.88), Mspin),
                           Color{34, 35, 38, col.a}, em);
                     for (int sp = 0; sp < 6; sp++) {
                         double a = sp * TAU / 6.0;
                         Mat3d Rs = rotX(a + 0.25);
-                        Vec3d p = Vec3d{0, std::cos(a) * tr * 0.46, -h / 2 + std::sin(a) * tr * 0.46};
+                        Vec3d p = Vec3d{0, std::cos(a) * tr * 0.46, std::sin(a) * tr * 0.46};
                         g_uv = {(float)(w * 0.28), (float)(tr * 0.62)};
                         g_scale = {(float)(w * 0.28), 0.022f, (float)(tr * 0.62)};
-                        piece(c, cubeMesh, MatrixMultiply(toMatrix(Rs, p, w * 0.28, 0.022, tr * 0.62), Mw), Color{198, 202, 210, col.a}, em);
+                        piece(c, cubeMesh, MatrixMultiply(toMatrix(Rs, p, w * 0.28, 0.022, tr * 0.62), Mspin), Color{198, 202, 210, col.a}, em);
                     }
-                    piece(c, frustum(1, 1), MatrixMultiply(toMatrix(rotY(PI / 2), {-w * 0.56, 0, -h / 2}, tr * 0.30, tr * 0.30, w * 1.12), Mw),
+                    piece(c, frustum(1, 1), MatrixMultiply(toMatrix(rotY(PI / 2), {-w * 0.56, 0, 0}, tr * 0.30, tr * 0.30, w * 1.12), Mspin),
                           Color{150, 154, 162, col.a}, em);
                     FinScope gf(FIN_FOIL);
-                    piece(c, frustum(1, 1), MatrixMultiply(toMatrix(rotY(PI / 2), {-w * 0.58, 0, -h / 2}, tr * 0.16, tr * 0.16, w * 1.16), Mw),
+                    piece(c, frustum(1, 1), MatrixMultiply(toMatrix(rotY(PI / 2), {-w * 0.58, 0, 0}, tr * 0.16, tr * 0.16, w * 1.16), Mspin),
                           Color{216, 174, 62, col.a}, em);
                 }
             } else {
@@ -6060,24 +6072,33 @@ void drawCraft(const CraftVisual& cv, const Mat3d& rot, const Vec3d& origin, con
                           Color{186, 192, 200, col.a}, em);
                 }
                 {
-                    // Polished chrome oleo piston + scissor torque link
+                    // Polished chrome oleo piston + scissor torque link (steers on nose gear)
                     FinScope sf(FIN_STEEL);
-                    lcyl(c, Mw, -h / 2, h * 0.40, strutR * 0.78, strutR * 0.78, Color{228, 232, 238, col.a}, 0, 0, em);
+                    lcyl(c, Msteer, 0, h * 0.40, strutR * 0.78, strutR * 0.78, Color{228, 232, 238, col.a}, 0, 0, em);
                     g_uv = {(float)(strutR * 0.6), (float)(h * 0.24)};
                     g_scale = {(float)(strutR * 0.45), (float)(strutR * 0.9), (float)(h * 0.24)};
-                    piece(c, cubeMesh, MatrixMultiply(toMatrix(rotX(-0.35), {0, -strutR * 1.1, -h / 2 + h * 0.34}, strutR * 0.45, strutR * 0.9, h * 0.24), Mw),
+                    piece(c, cubeMesh, MatrixMultiply(toMatrix(rotX(-0.35), {0, -strutR * 1.1, h * 0.34}, strutR * 0.45, strutR * 0.9, h * 0.24), Msteer),
                           Color{168, 174, 182, col.a}, em);
                 }
                 auto drawTire = [&](double ox, double oy) {
+                    Matrix Mt = MatrixMultiply(toMatrix(rotX(spin), {ox, oy, 0}), Msteer);
                     FinScope cf(FIN_CARBON);
                     g_uv = {(float)(TAU * tireR), (float)tireW};
-                    piece(c, frustum(1, 1), MatrixMultiply(toMatrix(rotY(PI / 2), {ox - tireW / 2, oy, -h / 2}, tireR, tireR, tireW), Mw),
+                    piece(c, frustum(1, 1), MatrixMultiply(toMatrix(rotY(PI / 2), {-tireW / 2, 0, 0}, tireR, tireR, tireW), Mt),
                           Color{32, 34, 38, col.a}, em);
                     FinScope mf(FIN_METAL);
-                    piece(c, frustum(1, 1), MatrixMultiply(toMatrix(rotY(PI / 2), {ox - tireW * 0.52, oy, -h / 2}, tireR * 0.52, tireR * 0.52, tireW * 1.04), Mw),
+                    piece(c, frustum(1, 1), MatrixMultiply(toMatrix(rotY(PI / 2), {-tireW * 0.52, 0, 0}, tireR * 0.52, tireR * 0.52, tireW * 1.04), Mt),
                           Color{194, 198, 206, col.a}, em);
-                    piece(c, frustum(1, 1), MatrixMultiply(toMatrix(rotY(PI / 2), {ox - tireW * 0.55, oy, -h / 2}, tireR * 0.24, tireR * 0.24, tireW * 1.10), Mw),
+                    piece(c, frustum(1, 1), MatrixMultiply(toMatrix(rotY(PI / 2), {-tireW * 0.55, 0, 0}, tireR * 0.24, tireR * 0.24, tireW * 1.10), Mt),
                           Color{96, 100, 108, col.a}, em);
+                    // Hub spokes so tire spin is clearly legible on takeoff/landing rolls
+                    for (int sp = 0; sp < 4; sp++) {
+                        double a = sp * PI / 2.0;
+                        g_uv = {0.04f, (float)(tireR * 0.44)};
+                        g_scale = {(float)(tireW * 1.07), (float)(tireR * 0.08), (float)(tireR * 0.44)};
+                        piece(c, cubeMesh, MatrixMultiply(toMatrix(rotX(a), {0, 0, 0}, tireW * 1.07, tireR * 0.08, tireR * 0.44), Mt),
+                              Color{128, 134, 144, col.a}, em);
+                    }
                 };
                 if (isMainBogie) {
                     // Wide-body 4-wheel bogie beam (two axles fore/aft x twin tires)
@@ -6085,10 +6106,10 @@ void drawCraft(const CraftVisual& cv, const Mat3d& rot, const Vec3d& origin, con
                     FinScope mf(FIN_METAL);
                     g_uv = {(float)(strutR * 1.2), (float)(axOff * 2.2)};
                     g_scale = {(float)(strutR * 1.1), (float)(axOff * 2.1), (float)(strutR * 0.9)};
-                    piece(c, cubeMesh, MatrixMultiply(toMatrix(Mat3d{}, {0, 0, -h / 2}, strutR * 1.1, axOff * 2.1, strutR * 0.9), Mw),
+                    piece(c, cubeMesh, MatrixMultiply(toMatrix(Mat3d{}, {0, 0, 0}, strutR * 1.1, axOff * 2.1, strutR * 0.9), Msteer),
                           Color{166, 172, 180, col.a}, em);
                     for (int ay = -1; ay <= 1; ay += 2) {
-                        piece(c, frustum(1, 1), MatrixMultiply(toMatrix(rotY(PI / 2), {-xOff, ay * axOff, -h / 2}, strutR * 0.55, strutR * 0.55, xOff * 2), Mw),
+                        piece(c, frustum(1, 1), MatrixMultiply(toMatrix(rotY(PI / 2), {-xOff, ay * axOff, 0}, strutR * 0.55, strutR * 0.55, xOff * 2), Msteer),
                               Color{156, 162, 170, col.a}, em);
                         drawTire(-xOff, ay * axOff);
                         drawTire(xOff, ay * axOff);
@@ -6097,7 +6118,7 @@ void drawCraft(const CraftVisual& cv, const Mat3d& rot, const Vec3d& origin, con
                     double xOff = strutR * 1.15 + tireW * 0.55;
                     {
                         FinScope mf(FIN_METAL);
-                        piece(c, frustum(1, 1), MatrixMultiply(toMatrix(rotY(PI / 2), {-xOff, 0, -h / 2}, strutR * 0.52, strutR * 0.52, xOff * 2), Mw),
+                        piece(c, frustum(1, 1), MatrixMultiply(toMatrix(rotY(PI / 2), {-xOff, 0, 0}, strutR * 0.52, strutR * 0.52, xOff * 2), Msteer),
                               Color{156, 162, 170, col.a}, em);
                     }
                     drawTire(-xOff, 0);

@@ -123,6 +123,9 @@ struct Vessel {
     std::vector<Component> stowedGeom; // launch configuration (folded panels), for the deploy animation
     // deploy animations, 0 stowed .. 1 deployed (visual; the physics switches at once). -1: not yet set
     float solarT = -1, legsT = -1, sailT = -1;
+    // wheel rolling distance [m] along forward axis (visual tire spin) and smoothed steering angle [rad]
+    double wheelDist = 0;
+    float wheelSteer = 0;
     const std::vector<Component>& geometry() const { return shown.empty() ? comps : shown; }
     std::vector<RcsNozzle> rcsNoz;
     std::vector<float> rcsFire;    // per nozzle firing level of the last step (visuals)

@@ -70,7 +70,8 @@ void cadTrimMemory(bool hard) {
 
 namespace {
 bool openModal = false;
-int openMode = 0;           // open dialog: 0 opens a design (replaces the current one), 1 adds it to the current one
+int openMode = 0;           // open dialog: 0 replace, 1 add, 2 load into payload bay, 3 dock to port
+int dockHostPort = -1;      // specific docking port targeted when opening modal in mode 3 (-1 = auto)
 std::vector<SavedFile> files;
 // analysis cache
 std::string analysedText;
@@ -105,8 +106,16 @@ void deleteSelection(Craft& c) {
     pushUndo(c);
     std::vector<int> idx = selSet;
     std::sort(idx.rbegin(), idx.rend());
-    for (int i : idx)
-        if (i >= 0 && i < (int)c.comps.size()) c.comps.erase(c.comps.begin() + i);
+    for (int i : idx) {
+        if (i >= 0 && i < (int)c.comps.size()) {
+            if (c.comps[i].func == Func::Docking && c.comps[i].dockedTo != 0) {
+                int tag = c.comps[i].dockTag;
+                for (Component& o : c.comps)
+                    if (o.func == Func::Docking && o.dockedTo == tag) o.dockedTo = 0;
+            }
+            c.comps.erase(c.comps.begin() + i);
+        }
+    }
     selClear();
     dirty = true;
 }
@@ -298,6 +307,135 @@ bool importCraft(App& app, const Craft& add) {
     ensureGlyphs(add.name);
     for (const Component& k : add.comps) ensureGlyphs(k.name);
     app.setStatus(trf("Added {0} to the design", add.name));
+    return true;
+}
+
+// Dock another design face-to-face onto a free docking port of the current craft so both launch rigidly
+// joined and can undock in flight (e.g., Apollo CSM + Lunar Lander nose-to-nose).
+bool dockCraftToPort(App& app, const Craft& add, int hostPortIdx = -1) {
+    Craft& C = app.craft;
+    if (add.comps.empty()) return false;
+    // Choose target free docking port on host craft
+    int ia = -1;
+    if (hostPortIdx >= 0 && hostPortIdx < (int)C.comps.size() && C.comps[hostPortIdx].func == Func::Docking && C.comps[hostPortIdx].dockedTo == 0)
+        ia = hostPortIdx;
+    else if (sel >= 0 && sel < (int)C.comps.size() && C.comps[sel].func == Func::Docking && C.comps[sel].dockedTo == 0)
+        ia = sel;
+    else {
+        double bestZ = -1e30;
+        for (int i = 0; i < (int)C.comps.size(); i++) {
+            if (C.comps[i].func == Func::Docking && C.comps[i].dockedTo == 0 && C.comps[i].pos.z > bestZ) {
+                bestZ = C.comps[i].pos.z;
+                ia = i;
+            }
+        }
+    }
+    if (ia < 0) {
+        app.setStatus(tr("No free docking port on the current design"));
+        return false;
+    }
+    std::vector<Component> parts = expandCraft(add);
+    if (C.comps.size() + parts.size() > 400) {
+        app.setStatus("Component limit reached (400)");
+        return false;
+    }
+    // Choose a free docking port on the incoming craft (prefer topmost +Z nose port)
+    int ib = -1;
+    double bestScore = -1e30;
+    for (int i = 0; i < (int)parts.size(); i++) {
+        if (parts[i].func != Func::Docking || parts[i].dockedTo != 0) continue;
+        Vec3d dir = parts[i].rot().toMat() * Vec3d{0, 0, 1};
+        double sc = parts[i].pos.z + (dir.z > 0.5 ? 100.0 : 0.0);
+        if (sc > bestScore) { bestScore = sc; ib = i; }
+    }
+    if (ib < 0) {
+        app.setStatus(tr("The selected design has no free docking port"));
+        return false;
+    }
+    // Compute rigid transform placing port ib face-to-face against port ia (db -> -da)
+    const Component& portA = C.comps[ia];
+    Mat3d Ra = portA.rot().toMat();
+    Vec3d pa = portA.pos + Ra * Vec3d{0, 0, portA.dims.z * 0.5};
+    Vec3d da = norm(Ra * Vec3d{0, 0, 1});
+    Mat3d Rb = parts[ib].rot().toMat();
+    Vec3d pb = parts[ib].pos + Rb * Vec3d{0, 0, parts[ib].dims.z * 0.5};
+    Vec3d db = norm(Rb * Vec3d{0, 0, 1});
+    Vec3d wantDir = -da;
+    Mat3d Ralign{};
+    double dp = clampd(dot(db, wantDir), -1.0, 1.0);
+    if (dp < -0.9999) {
+        // Opposite normals (e.g. both facing +Z): clean 180-deg flip about a perpendicular axis (X when along Z)
+        Vec3d ax = std::fabs(da.z) > 0.9 ? Vec3d{1, 0, 0} : norm(cross(da, Vec3d{0, 0, 1}));
+        Ralign = Quatd::axisAngle(ax, PI).toMat();
+    } else if (dp < 0.9999) {
+        Vec3d ax = norm(cross(db, wantDir));
+        Ralign = Quatd::axisAngle(ax, std::acos(dp)).toMat();
+    }
+
+    pushUndo(C);
+    selClear();
+    // Ensure all existing host components have a positive origin ID
+    int nextOrigin = 1, nextTag = 1, hostTopStage = 0;
+    for (const Component& k : C.comps) {
+        nextOrigin = std::max(nextOrigin, k.origin + 1);
+        nextTag = std::max(nextTag, std::max(k.dockTag, k.dockedTo) + 1);
+        hostTopStage = std::max(hostTopStage, k.stage);
+    }
+    int hostOrigin = C.comps[ia].origin > 0 ? C.comps[ia].origin : nextOrigin++;
+    for (Component& k : C.comps)
+        if (k.origin == 0) k.origin = hostOrigin;
+    if (!C.moduleNames.count(hostOrigin)) C.moduleNames[hostOrigin] = C.name;
+
+    // Remap incoming origins and any internal docked tags so they never collide with host's
+    std::map<int, int> inOrigMap, inTagMap;
+    int defInOrigin = nextOrigin++;
+    for (const Component& k : parts) {
+        int og = k.origin > 0 ? k.origin : 0;
+        if (og == 0) inOrigMap[0] = defInOrigin;
+        else if (!inOrigMap.count(og)) inOrigMap[og] = nextOrigin++;
+        if (k.func == Func::Docking && k.dockTag > 0 && !inTagMap.count(k.dockTag)) inTagMap[k.dockTag] = nextTag++;
+    }
+    for (const auto& kv : inOrigMap) {
+        auto it = add.moduleNames.find(kv.first);
+        C.moduleNames[kv.second] = (it != add.moduleNames.end() && !it->second.empty()) ? it->second : add.name;
+    }
+
+    // Link mating docking ports ia <-> newIb
+    int tagA = C.comps[ia].dockTag > 0 ? C.comps[ia].dockTag : nextTag++;
+    int tagB = nextTag++;
+    C.comps[ia].dockTag = tagA;
+    C.comps[ia].dockedTo = tagB;
+
+    for (int i = 0; i < (int)parts.size(); i++) {
+        Component d = parts[i];
+        freezePlacement(d);
+        d.symmetry = 1;
+        d.pos = pa + Ralign * (d.pos - pb);
+        d.pos = {clampd(d.pos.x, -2000, 2000), clampd(d.pos.y, -2000, 2000), clampd(d.pos.z, -2000, 2000)};
+        d.rotDeg = eulerDegOf(Ralign * d.rot().toMat());
+        int oldOg = d.origin > 0 ? d.origin : 0;
+        d.origin = inOrigMap[oldOg];
+        if (d.stage0 < 0) d.stage0 = d.stage;
+        d.stage = hostTopStage;
+        if (d.func == Func::Docking) {
+            if (i == ib) {
+                d.dockTag = tagB;
+                d.dockedTo = tagA;
+            } else {
+                d.dockTag = (d.dockTag > 0 && inTagMap.count(d.dockTag)) ? inTagMap[d.dockTag] : 0;
+                d.dockedTo = (d.dockedTo > 0 && inTagMap.count(d.dockedTo)) ? inTagMap[d.dockedTo] : 0;
+            }
+        }
+        C.comps.push_back(d);
+        selSet.push_back((int)C.comps.size() - 1);
+    }
+    sel = selSet.back();
+    g_craftGen++;
+    dirty = true;
+    lastChange = GetTime();
+    ensureGlyphs(add.name);
+    for (const Component& k : add.comps) ensureGlyphs(k.name);
+    app.setStatus(trf("Docked {0} to {1}", add.name, C.comps[ia].name));
     return true;
 }
 
@@ -893,6 +1031,39 @@ void propertiesPanel(App& app, Rectangle R) {
             float fx = propRow(x, y, w, f[i].label);
             numberField({fx, y, x + w - fx, 28}, *f[i].v, 2, "", 3240 + i, f[i].lo, f[i].hi);
             y += 32;
+        }
+    }
+    if (k.func == Func::Docking) {
+        if (k.dockedTo == 0) {
+            Rectangle db{x, y, w, 34};
+            if (primaryButton(db, "Dock craft to this port...", Icon::Plus)) {
+                refreshFiles(app);
+                dockHostPort = sel;
+                openMode = 3;
+                openModal = true;
+            }
+            if (CheckCollisionPointRec(GetMousePosition(), db))
+                tooltip(tr("Aligns docking ports face-to-face so both craft launch docked and can undock in flight"));
+            y += 42;
+        } else {
+            int partner = -1;
+            for (int j = 0; j < (int)c.comps.size(); j++)
+                if (c.comps[j].func == Func::Docking && c.comps[j].dockTag == k.dockedTo) partner = j;
+            std::string pName = tr("module");
+            if (partner >= 0) {
+                auto it = c.moduleNames.find(c.comps[partner].origin);
+                if (it != c.moduleNames.end() && !it->second.empty()) pName = it->second;
+            }
+            text(fit(trf("Docked to: {0}", pName), w, 13, true), x, y + 4, 13, col::good, true);
+            y += 24;
+            if (button({x, y, w, 32}, "Undock in editor", false, true, Icon::Exit)) {
+                pushUndo(c);
+                k.dockedTo = 0;
+                if (partner >= 0) c.comps[partner].dockedTo = 0;
+                dirty = true;
+                app.setStatus(tr("Undocked in editor"));
+            }
+            y += 40;
         }
     }
     if (k.func != Func::CargoBay) {
@@ -1652,6 +1823,7 @@ void cadFrame(App& app) {
         refreshFiles(app);
         openModal = true;
         openMode = 0;
+        dockHostPort = -1;
     }
     if (CheckCollisionPointRec(GetMousePosition(), Rectangle{bx + 8, 10, 96, 36}) && !modal)
         tooltip(tr("Open a design, or add one to the current design"));
@@ -1774,31 +1946,47 @@ void cadFrame(App& app) {
         float mw = 760, mh = 560;
         Rectangle r{(W - mw) / 2, (H - mh) / 2, mw, mh};
         panel(r, Color{20, 26, 36, 252}, 14);
-        text(openMode == 0 ? "Open design" : openMode == 2 ? "Load a payload" : "Add a design", r.x + 24, r.y + 18, 24, col::text, true);
-        if (iconButton({r.x + mw - 48, r.y + 16, 32, 32}, Icon::Close) || IsKeyPressed(KEY_ESCAPE)) openModal = false;
-        // what a click on a design does: open it in place of the current one, or add its parts to the current one
+        text(openMode == 0 ? "Open design" : openMode == 2 ? "Load a payload" : openMode == 3 ? "Dock a craft" : "Add a design",
+             r.x + 24, r.y + 18, 24, col::text, true);
+        if (iconButton({r.x + mw - 48, r.y + 16, 32, 32}, Icon::Close) || IsKeyPressed(KEY_ESCAPE)) { openModal = false; dockHostPort = -1; }
+        // what a click on a design does: replace, add on top, dock face-to-face to a port, or load into a payload bay
         {
             float cx = r.x + 24, cy = r.y + 60;
-            const char* ml[3] = {"Open (replace)", "Add to current design", "Load into the payload bay"};
-            bool hasBay = false;
-            for (const Component& k : C.comps) hasBay |= k.func == Func::CargoBay;
+            bool hasBay = false, hasFreePort = false;
+            for (const Component& k : C.comps) {
+                hasBay |= k.func == Func::CargoBay;
+                hasFreePort |= k.func == Func::Docking && k.dockedTo == 0;
+            }
             if (!hasBay && openMode == 2) openMode = 1;
-            for (int i = 0; i < (hasBay ? 3 : 2); i++) {
-                float cw = measure(tr(ml[i]), 13, true).x + 24;
-                if (chip({cx, cy, cw, 28}, ml[i], openMode == i)) openMode = i;
+            if (!hasFreePort && openMode == 3) openMode = 1;
+            struct ModeChip { int id; const char* label; };
+            std::vector<ModeChip> chips = {{0, "Open (replace)"}, {1, "Add to current design"}};
+            if (hasFreePort) chips.push_back({3, "Dock to port"});
+            if (hasBay) chips.push_back({2, "Load into the payload bay"});
+            for (const auto& mc : chips) {
+                float cw = measure(tr(mc.label), 13, true).x + 24;
+                if (chip({cx, cy, cw, 28}, mc.label, openMode == mc.id)) {
+                    openMode = mc.id;
+                    if (openMode != 3) dockHostPort = -1;
+                }
                 cx += cw + 8;
             }
             if (openMode == 1)
                 text(fit(tr("Placed on top of the current design along its axis, and selected"), r.x + mw - 24 - cx, 12), cx + 6, cy + 7, 12, col::faint);
             if (openMode == 2) text(fit(tr("Set down on the bay's floor as its payload"), r.x + mw - 24 - cx, 12), cx + 6, cy + 7, 12, col::faint);
+            if (openMode == 3)
+                text(fit(tr("Aligns docking ports face-to-face so both craft launch docked and can undock in flight"), r.x + mw - 24 - cx, 12), cx + 6, cy + 7, 12, col::faint);
         }
         float colW = (mw - 72) / 2;
         float listTop = r.y + 100;
         text("TEMPLATES", r.x + 24, listTop, 13, col::dim, true);
         text("SAVED DESIGNS", r.x + 48 + colW, listTop, 13, col::dim, true);
-        // a chosen design: replaces the current one or is added to it
+        // a chosen design: replaces the current one, is added to it, docked to a port, or loaded into the bay
         auto take = [&](const Craft& t, const std::string& loadedMsg) {
-            if (openMode == 2) {
+            if (openMode == 3) {
+                if (!dockCraftToPort(app, t, dockHostPort)) return;
+                dockHostPort = -1;
+            } else if (openMode == 2) {
                 if (!importIntoBay(app, t)) return;
             } else if (openMode == 1) {
                 if (!importCraft(app, t)) return;
@@ -1882,6 +2070,7 @@ void cadDebugSelect(const std::vector<int>& s) {
 }
 void cadDebugDuplicate(App& app, bool mirror) { duplicateSelection(app, app.craft, mirror); }
 bool cadDebugImport(App& app, const Craft& c) { return importCraft(app, c); }
+bool cadDebugDock(App& app, const Craft& c) { return dockCraftToPort(app, c); }
 bool cadDebugFairing(App& app) { return encloseInFairing(app, app.craft); }
 bool cadDebugIntoBay(App& app, const Craft& c) { return importIntoBay(app, c); }
 std::vector<int> cadDebugSelection() { return selSet; }

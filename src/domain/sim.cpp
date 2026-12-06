@@ -2259,6 +2259,7 @@ static void groundRoll(World& W, Vessel& v, double h, double t) {
     Vec3d nside = side * std::exp(-h * 6.0); // tyres grip sideways
     Vec3d dV = fwd * (na - along) + (nside - side);
     v.v = v.v + dV;
+    v.wheelDist += na * h;
     // the gear carries the attitude: no wheel sinks into the ground. A sinking wheel tips the vessel about
     // its centre of mass (then the whole vessel is lifted), and a rotation that would push a wheel on the
     // ground further down is stopped: the nose rests on the nose wheel until the elevator lifts it, the
@@ -2330,17 +2331,21 @@ static void groundRoll(World& W, Vessel& v, double h, double t) {
     // a rover's wheels steer at the corners: it also turns slowly on the spot (at its drive speed), as
     // Curiosity and Perseverance do
     bool rover = v.drivePower > 0;
+    double steerTarget = 0;
     if (&v == W.activeVessel() && std::fabs(W.ctrl.yaw) > 0.01 && (std::fabs(along) > 0.2 || rover)) {
         double steer = W.ctrl.yaw * std::clamp(30.0 - std::fabs(along) * 0.45, 3.0, 30.0) * DEG;
+        steerTarget = steer;
         double base = std::max(rover ? 1.0 : 2.0, v.length * 0.45);
         double vs2 = rover ? (std::fabs(along) > v.driveVmax * 0.5 ? along : v.driveVmax) : along;
         double rate = vs2 * std::tan(steer) / base;
         v.q = (v.q * Quatd::axisAngle(Vec3d{0, 1, 0}, rate * h)).normalized();
     }
+    v.wheelSteer += (float)((steerTarget - v.wheelSteer) * std::min(1.0, h * 10.0));
     if (sp < 0.3 && v.throttle < 0.01 && drive == 0) {
         // stopped: park
         v.rolling = false;
         v.landed = true;
+        v.wheelSteer = 0;
         Mat3d R = W.U.bodyRot(v.ref, t);
         v.landPos = R.T() * v.r;
         v.landQ = (Quatd::fromMat(R).conj() * v.q).normalized();
@@ -3366,6 +3371,14 @@ void World::stage(Vessel& v) {
         keepEng.push_back(i < v.engLevel.size() ? v.engLevel[i] : 0.f);
         keepJet.push_back(i < v.jetMode.size() ? v.jetMode[i] : (uint8_t)0);
     }
+    // Defensive: clear any dangling dockedTo whose partner was jettisoned
+    for (Component& c : nc) {
+        if (c.func != Func::Docking || c.dockedTo == 0) continue;
+        bool hasPartner = false;
+        for (const Component& o : nc)
+            if (o.func == Func::Docking && o.dockTag == c.dockedTo) { hasPartner = true; break; }
+        if (!hasPartner) c.dockedTo = 0;
+    }
     Vessel before = v; // (state at the separation, for the debris)
     v.comps = nc;
     v.prop = np;
@@ -3405,6 +3418,237 @@ void World::stage(Vessel& v) {
     else toast(newHas ? "Stage separation - next stage engines off (Space to ignite)" : "Stage separation", {255, 190, 110, 255});
 }
 
+// Prepare a craft that was assembled in a pre-docked state (via CAD "Dock to port", Factory back-to-back
+// docking ports, or manually aligned face-to-face docking ports) so both modules launch rigidly docked,
+// booster staging never drops docked modules, inverted docked engines don't fire backwards during ascent,
+// and the pilot can cleanly undock them in flight.
+static void initPreDocked(World& W, Vessel& v, const Craft& src) {
+    int n = (int)v.comps.size();
+    if (n < 2) return;
+    // 1. Validate any explicit dockTag / dockedTo pairs
+    for (int i = 0; i < n; i++) {
+        Component& c = v.comps[i];
+        if (c.func != Func::Docking || c.dockedTo == 0) continue;
+        bool ok = false;
+        for (int j = 0; j < n; j++) {
+            if (j == i || v.comps[j].func != Func::Docking) continue;
+            if (v.comps[j].dockTag == c.dockedTo && v.comps[j].dockedTo == c.dockTag &&
+                c.origin > 0 && v.comps[j].origin > 0 && v.comps[j].origin != c.origin) {
+                ok = true;
+                break;
+            }
+        }
+        if (!ok) c.dockedTo = 0;
+    }
+    // 2. Auto-detect manually aligned face-to-face docking ports (unpaired ports touching with opposite normals)
+    auto portFace = [](const Component& c, Vec3d& face, Vec3d& dir) {
+        Mat3d R = c.rot().toMat();
+        face = c.pos + R * Vec3d{0, 0, c.dims.z * 0.5};
+        dir = R * Vec3d{0, 0, 1};
+    };
+    std::vector<std::pair<int, int>> manualPairs;
+    std::vector<bool> usedPort(n, false);
+    for (int i = 0; i < n; i++) {
+        if (v.comps[i].func != Func::Docking || v.comps[i].dockedTo != 0 || usedPort[i]) continue;
+        Vec3d pa, da;
+        portFace(v.comps[i], pa, da);
+        int bestJ = -1;
+        double bestGap = 0.45;
+        for (int j = i + 1; j < n; j++) {
+            if (v.comps[j].func != Func::Docking || v.comps[j].dockedTo != 0 || usedPort[j]) continue;
+            Vec3d pb, db;
+            portFace(v.comps[j], pb, db);
+            double gap = len(pb - pa);
+            if (gap <= bestGap && dot(da, db) < -std::cos(15 * DEG)) {
+                bestGap = gap;
+                bestJ = j;
+            }
+        }
+        if (bestJ >= 0) {
+            manualPairs.push_back({i, bestJ});
+            usedPort[i] = usedPort[bestJ] = true;
+        }
+    }
+    if (!manualPairs.empty()) {
+        // Partition craft into physically connected modules excluding direct links across docking port pairs
+        std::vector<Vec3d> lo(n), hi(n);
+        for (int i = 0; i < n; i++) {
+            Vec3d he = shapeHalfExtent(v.comps[i].shape, v.comps[i].dims);
+            Mat3d R = v.comps[i].rot().toMat();
+            Vec3d e{};
+            for (int a = 0; a < 3; a++) {
+                Vec3d col{R.m[0][a], R.m[1][a], R.m[2][a]};
+                double h = a == 0 ? he.x : a == 1 ? he.y : he.z;
+                e.x += std::fabs(col.x) * h;
+                e.y += std::fabs(col.y) * h;
+                e.z += std::fabs(col.z) * h;
+            }
+            lo[i] = v.comps[i].pos - e - Vec3d{0.06, 0.06, 0.06};
+            hi[i] = v.comps[i].pos + e + Vec3d{0.06, 0.06, 0.06};
+        }
+        struct SplitPlane { Vec3d mid, n; };
+        std::vector<SplitPlane> planes;
+        for (auto& pr : manualPairs) {
+            Vec3d pa, da, pb, db;
+            portFace(v.comps[pr.first], pa, da);
+            portFace(v.comps[pr.second], pb, db);
+            Vec3d n = norm(da - db);
+            planes.push_back({(pa + pb) * 0.5, n});
+        }
+        auto crossesPlane = [&](int a, int b) {
+            for (const auto& pl : planes) {
+                double sa = dot(v.comps[a].pos - pl.mid, pl.n);
+                double sb = dot(v.comps[b].pos - pl.mid, pl.n);
+                if (sa * sb < -1e-4) return true;
+            }
+            return false;
+        };
+        auto isMatingPair = [&](int a, int b) {
+            if (v.comps[a].func == Func::Docking && v.comps[b].func == Func::Docking && v.comps[a].dockedTo != 0 &&
+                v.comps[a].dockedTo == v.comps[b].dockTag)
+                return true;
+            for (auto& pr : manualPairs)
+                if ((pr.first == a && pr.second == b) || (pr.first == b && pr.second == a)) return true;
+            return false;
+        };
+        std::vector<int> grp(n);
+        for (int i = 0; i < n; i++) grp[i] = i;
+        std::function<int(int)> root = [&](int i) { return grp[i] == i ? i : grp[i] = root(grp[i]); };
+        for (int i = 0; i < n; i++)
+            for (int j = i + 1; j < n; j++) {
+                if (isMatingPair(i, j)) continue;
+                bool sameOrigin = v.comps[i].origin > 0 && v.comps[i].origin == v.comps[j].origin;
+                bool diffOrigin = v.comps[i].origin > 0 && v.comps[j].origin > 0 && v.comps[i].origin != v.comps[j].origin;
+                if (diffOrigin) continue;
+                if (!sameOrigin && crossesPlane(i, j)) continue;
+                bool touch = lo[i].x <= hi[j].x && lo[j].x <= hi[i].x && lo[i].y <= hi[j].y && lo[j].y <= hi[i].y &&
+                             lo[i].z <= hi[j].z && lo[j].z <= hi[i].z;
+                if (sameOrigin || touch) grp[root(i)] = root(j);
+            }
+        int nextTag = 1;
+        for (const Component& c : v.comps) nextTag = std::max(nextTag, std::max(c.dockTag, c.dockedTo) + 1);
+        bool anyAdded = false;
+        for (auto& pr : manualPairs) {
+            if (root(pr.first) == root(pr.second)) continue; // same rigid hull (not two docked modules)
+            int ta = nextTag++, tb = nextTag++;
+            v.comps[pr.first].dockTag = ta;
+            v.comps[pr.first].dockedTo = tb;
+            v.comps[pr.second].dockTag = tb;
+            v.comps[pr.second].dockedTo = ta;
+            anyAdded = true;
+        }
+        if (anyAdded) {
+            // Assign origin IDs by connected component (attaching any isolated components to nearest port component)
+            std::vector<int> portRoots;
+            for (int i = 0; i < n; i++)
+                if (v.comps[i].func == Func::Docking && v.comps[i].dockedTo != 0) {
+                    int r = root(i);
+                    if (std::find(portRoots.begin(), portRoots.end(), r) == portRoots.end()) portRoots.push_back(r);
+                }
+            std::map<int, int> rootToOrigin;
+            int nextOrig = 1;
+            for (const Component& c : v.comps) nextOrig = std::max(nextOrig, c.origin + 1);
+            for (int r : portRoots) {
+                int existing = 0;
+                for (int i = 0; i < n && existing == 0; i++)
+                    if (root(i) == r && v.comps[i].origin > 0) existing = v.comps[i].origin;
+                rootToOrigin[r] = existing > 0 ? existing : nextOrig++;
+            }
+            for (int i = 0; i < n; i++) {
+                int r = root(i);
+                auto it = rootToOrigin.find(r);
+                if (it != rootToOrigin.end()) {
+                    v.comps[i].origin = it->second;
+                } else if (!portRoots.empty()) {
+                    // Attach orphan component to the nearest docking-port subgraph
+                    int bestR = portRoots[0];
+                    double bestD = 1e30;
+                    for (int j = 0; j < n; j++)
+                        if (rootToOrigin.count(root(j))) {
+                            double d2 = len2(v.comps[i].pos - v.comps[j].pos);
+                            if (d2 < bestD) { bestD = d2; bestR = root(j); }
+                        }
+                    v.comps[i].origin = rootToOrigin[bestR];
+                }
+            }
+        }
+    }
+    // 3. Check if any valid docked port pair exists; if so, assign unique world origin IDs, tags, names & safe staging
+    bool anyDocked = false;
+    for (const Component& c : v.comps)
+        if (c.func == Func::Docking && c.dockedTo != 0) { anyDocked = true; break; }
+    if (!anyDocked) return;
+
+    struct ModInfo {
+        int minStage = 1 << 30, maxStage = 0, count = 0;
+        bool hasUpEngine = false;
+        double sumZ = 0;
+    };
+    std::map<int, ModInfo> mods;
+    for (const Component& c : v.comps) {
+        int og = c.origin > 0 ? c.origin : 1;
+        ModInfo& m = mods[og];
+        m.minStage = std::min(m.minStage, c.stage);
+        m.maxStage = std::max(m.maxStage, c.stage);
+        m.count++;
+        m.sumZ += c.pos.z;
+        if (c.func == Func::Engine || c.func == Func::Jet || c.func == Func::Rotor) {
+            if (dot(c.rot().rotate({0, 0, 1}), Vec3d{0, 0, 1}) > 0.5) m.hasUpEngine = true;
+        }
+    }
+    if (mods.size() < 2) return;
+    // Choose the host (launch) module: lowest stage first, then upward launch engines, then lower Z
+    int hostOld = mods.begin()->first;
+    for (const auto& kv : mods) {
+        const ModInfo& a = kv.second;
+        const ModInfo& b = mods[hostOld];
+        bool better = (a.minStage < b.minStage) ||
+                      (a.minStage == b.minStage && a.hasUpEngine && !b.hasUpEngine) ||
+                      (a.minStage == b.minStage && a.hasUpEngine == b.hasUpEngine && (a.sumZ / std::max(a.count, 1)) < (b.sumZ / std::max(b.count, 1)));
+        if (better) hostOld = kv.first;
+    }
+    std::map<int, int> originMap;
+    originMap[hostOld] = v.id;
+    int subIdx = 2;
+    for (const auto& kv : mods) {
+        if (kv.first == hostOld) continue;
+        originMap[kv.first] = W.nextId++;
+        auto it = src.moduleNames.find(kv.first);
+        W.moduleNames[originMap[kv.first]] =
+            (it != src.moduleNames.end() && !it->second.empty()) ? it->second : (src.name + " " + tr("module") + " " + std::to_string(subIdx++));
+    }
+    {
+        auto it = src.moduleNames.find(hostOld);
+        W.moduleNames[v.id] = (it != src.moduleNames.end() && !it->second.empty()) ? it->second : src.name;
+    }
+    // Remap port tags uniquely using v.id
+    auto tagOf = [](int id, int k) { return (int)(((long long)std::max(id, 0) * 4096 + k) % 2000000000LL) + 1; };
+    std::map<int, int> tagMap;
+    for (int i = 0; i < n; i++)
+        if (v.comps[i].func == Func::Docking && v.comps[i].dockTag > 0) tagMap[v.comps[i].dockTag] = tagOf(v.id, i);
+    int hostTopStage = mods[hostOld].maxStage;
+    for (Component& c : v.comps) {
+        int oldOg = c.origin > 0 ? c.origin : hostOld;
+        c.origin = originMap.count(oldOg) ? originMap[oldOg] : v.id;
+        if (c.func == Func::Docking) {
+            if (tagMap.count(c.dockTag)) c.dockTag = tagMap[c.dockTag];
+            if (c.dockedTo != 0 && tagMap.count(c.dockedTo)) c.dockedTo = tagMap[c.dockedTo];
+            else c.dockedTo = 0;
+        }
+        if (c.origin != v.id) {
+            if (c.stage0 < 0) c.stage0 = c.stage;
+            c.stage = hostTopStage; // rides with host's top stage: booster staging never drops docked modules
+            if (c.func == Func::Engine || c.func == Func::Jet || c.func == Func::Rotor) {
+                Vec3d tdir = c.rot().rotate({0, 0, 1});
+                if (dot(tdir, Vec3d{0, 0, 1}) < -0.5) {
+                    int ec = std::clamp(engineCount(c), 1, 37);
+                    c.engOff = ec >= 64 ? ~0ull : ((1ull << ec) - 1ull); // inhibit opposed-thrust engine while docked
+                }
+            }
+        }
+    }
+}
+
 int World::launch(const Craft& craft) {
     diag::breadcrumb("launch: %s (%d comps)", craft.name.c_str(), (int)craft.comps.size());
     // the vessel flown so far coasts from now on, as on a switch (v1.1.3: its throttle stayed up - a module put
@@ -3426,6 +3670,7 @@ int World::launch(const Craft& craft) {
     v.id = nextId++;
     v.name = craft.name;
     v.comps = expandCraft(craft);
+    initPreDocked(*this, v, craft);
     setupVessel(v, true);
     v.charge = v.chargeCap;
     v.ref = padBody;
@@ -3877,7 +4122,12 @@ bool World::undock(Vessel& v, int port) {
         Component c = v.comps[i];
         double pr = i < (int)v.prop.size() ? v.prop[i] : 0.0, ht = i < (int)v.heat.size() ? v.heat[i] : 0.0;
         if (leaves[i]) {
-            if (c.stage0 >= 0) { c.stage = c.stage0; c.stage0 = -1; }
+            if (c.stage0 >= 0) {
+                c.stage = c.stage0;
+                c.stage0 = -1;
+                // Re-enable engines that were automatically inhibited while docked nose-to-nose
+                if ((c.func == Func::Engine || c.func == Func::Jet || c.func == Func::Rotor) && c.engOff != 0 && enginesOn(c) == 0) c.engOff = 0;
+            }
             if (!leaveOrigin) leaveOrigin = c.origin;
             nv.comps.push_back(c);
             nv.prop.push_back(pr);

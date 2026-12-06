@@ -67,6 +67,7 @@ void factoryDebugUndo(App& app, bool redo);
 void cadDebugSelect(const std::vector<int>& s);
 void cadDebugDuplicate(App& app, bool mirror);
 bool cadDebugImport(App& app, const Craft& c);
+bool cadDebugDock(App& app, const Craft& c);
 std::vector<int> cadDebugSelection();
 void cadDebugOpenDialog(App& app, int mode);
 void cadDebugHome(App& app);
@@ -4468,6 +4469,84 @@ bool dockTestStep(App& app) {
         return false;
     };
     if (T.frames == 2) {
+        // ---- pre-docked launch tests (CAD "Dock to port", manual face-to-face auto-detect, Factory stacked dual ports)
+        {
+            // A: CAD "Dock to port" nose-to-nose + save/load round-trip + launch + opposed engine inhibit + undock
+            Craft f1 = craftNamed("Crew Ferry"), f2 = craftNamed("Crew Ferry");
+            f1.name = "CSM Alpha";
+            f2.name = "Lander Beta";
+            app.craft = f1;
+            bool dockedCad = cadDebugDock(app, f2);
+            std::string saved = craftToText(app.craft);
+            Craft loaded;
+            bool loadedOk = craftFromText(loaded, saved);
+            World tw;
+            tw.newGame(Settings{});
+            tw.launch(loaded);
+            Vessel* tv = tw.activeVessel();
+            int dockedPorts = 0, firstPort = -1, upEngOn = 0, downEngOff = 0;
+            for (int i = 0; i < (int)tv->comps.size(); i++) {
+                const Component& c = tv->comps[i];
+                if (c.func == Func::Docking && c.dockedTo != 0) { dockedPorts++; if (firstPort < 0) firstPort = i; }
+                if (c.func == Func::Engine) {
+                    double dz = dot(c.rot().rotate({0, 0, 1}), Vec3d{0, 0, 1});
+                    if (dz > 0.5 && enginesOn(c) > 0) upEngOn++;
+                    if (dz < -0.5 && enginesOn(c) == 0) downEngOff++;
+                }
+            }
+            tw.placeInOrbit(*tv, 350e3);
+            tv = tw.activeVessel();
+            size_t beforeV = tw.vessels.size();
+            bool undocked = firstPort >= 0 && tw.undock(*tv, firstPort);
+            int reEnabled = 0;
+            if (undocked && tw.vessels.size() > beforeV) {
+                const Vessel& nv = tw.vessels.back();
+                for (const Component& c : nv.comps)
+                    if (c.func == Func::Engine && enginesOn(c) > 0) reEnabled++;
+            }
+            bool okA = dockedCad && loadedOk && dockedPorts == 2 && upEngOn == 1 && downEngOff == 1 && undocked &&
+                       tw.vessels.size() == beforeV + 1 && reEnabled == 1;
+            std::fprintf(T.log, "dock: pre-docked CAD launch+undock: cad=%d load=%d ports=%d upOn=%d downOff=%d undock=%d reEn=%d -> %s\n",
+                         (int)dockedCad, (int)loadedOk, dockedPorts, upEngOn, downEngOff, (int)undocked, reEnabled, okA ? "ok" : "FAIL");
+
+            // B: Manual face-to-face docking ports (no explicit dockTag/origin) auto-detected at launch
+            Craft manual = loaded;
+            manual.moduleNames.clear();
+            for (Component& c : manual.comps) { c.dockTag = c.dockedTo = c.origin = 0; c.stage0 = -1; }
+            World mw;
+            mw.newGame(Settings{});
+            mw.launch(manual);
+            Vessel* mv = mw.activeVessel();
+            int mPorts = 0, mFirst = -1;
+            for (int i = 0; i < (int)mv->comps.size(); i++)
+                if (mv->comps[i].func == Func::Docking && mv->comps[i].dockedTo != 0) { mPorts++; if (mFirst < 0) mFirst = i; }
+            mw.placeInOrbit(*mv, 350e3);
+            mv = mw.activeVessel();
+            bool mUndock = mFirst >= 0 && mw.undock(*mv, mFirst);
+            bool okB = mPorts == 2 && mUndock && mw.vessels.size() == 2;
+            std::fprintf(T.log, "dock: pre-docked manual auto-detect launch+undock: ports=%d undock=%d vessels=%zu -> %s\n",
+                         mPorts, (int)mUndock, mw.vessels.size(), okB ? "ok" : "FAIL");
+
+            // C: Rocket Factory back-to-back stacked docking ports
+            Design fd;
+            fd.name = "Dual Dock Stack";
+            for (const char* pid : {"probe_s", "tank_hyper", "eng_ho27", "dock_port", "dock_port", "capsule1", "tank_hyper", "eng_ho27"})
+                fd.stack.push_back(makeInst(CATALOG.find(pid)));
+            Craft fc = craftFromDesign(fd);
+            World fw;
+            fw.newGame(Settings{});
+            fw.launch(fc);
+            Vessel* fv = fw.activeVessel();
+            int fPorts = 0, fFirst = -1;
+            for (int i = 0; i < (int)fv->comps.size(); i++)
+                if (fv->comps[i].func == Func::Docking && fv->comps[i].dockedTo != 0) { fPorts++; if (fFirst < 0) fFirst = i; }
+            fw.placeInOrbit(*fv, 350e3);
+            fv = fw.activeVessel();
+            bool fUndock = fFirst >= 0 && fw.undock(*fv, fFirst);
+            bool okC = fPorts == 2 && fUndock && fw.vessels.size() == 2;
+            std::fprintf(T.log, "dock: pre-docked factory dual-port launch+undock: ports=%d undock=%d vessels=%zu -> %s\n",
+                         fPorts, (int)fUndock, fw.vessels.size(), okC ? "ok" : "FAIL");
+        }
         W.newGame(Settings{});
         app.gameStarted = true;
         int earth = W.U.find("Earth");
@@ -6291,26 +6370,32 @@ bool roverTestStep(App& app) {
                  v->drivePower, v->driveVmax, (int)v->landed, v->charge / 3.6e6);
     drive(1, 0, r.driveS); // W: forward
     double s1 = speed();
+    double wd1 = v->wheelDist;
     Vec3d p1 = W.U.bodyRot(v->ref, W.t).T() * v->r;
     W.setWarp(WARP_COUNT - 1);
     int warpRolling = W.warpIndex;
     W.setWarp(0);
-    std::fprintf(T.log, "rover: after %.0f s on W: speed %.3f m/s (top %.2f), %.1f m driven, rolling %d, warp allowed x%g -> %s\n", r.driveS, s1, r.vmax, len(p1 - p0),
-                 (int)v->rolling, WARP_LEVELS[warpRolling], s1 > r.vmax * 0.8 && s1 < r.vmax * 1.05 && v->rolling ? "ok" : "FAIL");
+    std::fprintf(T.log, "rover: after %.0f s on W: speed %.3f m/s (top %.2f), %.1f m driven, wheelDist %.2f m, rolling %d, warp allowed x%g -> %s\n",
+                 r.driveS, s1, r.vmax, len(p1 - p0), wd1, (int)v->rolling, WARP_LEVELS[warpRolling],
+                 s1 > r.vmax * 0.8 && s1 < r.vmax * 1.05 && wd1 > len(p1 - p0) * 0.8 && v->rolling ? "ok" : "FAIL");
     char name[64];
     std::snprintf(name, sizeof name, "29_%d_driving.png", ri);
     shot(name);
     drive(1, -1, r.vmax > 1 ? 6 : 60); // W + D (yaw -1, see flight.cpp): a right turn
+    double steerD = v->wheelSteer / DEG;
     double h1 = heading();
     double dh = h1 - h0;
     while (dh > 180) dh -= 360;
     while (dh < -180) dh += 360;
-    std::fprintf(T.log, "rover: steering (D) turned the heading by %.1f deg (to the right: +) -> %s\n", dh, dh > 3 ? "ok" : "FAIL");
+    std::fprintf(T.log, "rover: steering (D) turned the heading by %.1f deg (to the right: +), wheelSteer %.1f deg -> %s\n",
+                 dh, steerD, dh > 3 && steerD < -5.0 ? "ok" : "FAIL");
     drive(0, 0, r.vmax > 1 ? 15 : 10); // released: brakes, stop, park
     std::fprintf(T.log, "rover: keys released: speed %.3f m/s, parked (landed) %d -> %s\n", speed(), (int)v->landed, v->landed ? "ok" : "FAIL");
+    double wdBeforeRev = v->wheelDist;
     drive(-1, 0, r.vmax > 1 ? 6 : 30); // S: reverse from the parked state
     double s2 = speed();
-    std::fprintf(T.log, "rover: S from parked: speed %.3f m/s, rolling %d -> %s\n", s2, (int)v->rolling, s2 < -0.01 && v->rolling ? "ok" : "FAIL");
+    std::fprintf(T.log, "rover: S from parked: speed %.3f m/s, wheelDist %.2f -> %.2f m, rolling %d -> %s\n",
+                 s2, wdBeforeRev, v->wheelDist, (int)v->rolling, s2 < -0.01 && v->wheelDist < wdBeforeRev - 0.1 && v->rolling ? "ok" : "FAIL");
     drive(0, 0, 10);
     std::fprintf(T.log, "rover: battery %.2f -> %.2f kWh, destroyed %d -> %s\n", ch0 / 3.6e6, v->charge / 3.6e6, (int)v->destroyed,
                  v->charge < ch0 && !v->destroyed ? "ok" : "FAIL");
