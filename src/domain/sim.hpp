@@ -100,6 +100,7 @@ struct Vessel {
     double sasRoll = 0;
     int target = -1;
     int targetVessel = -1;         // id of the vessel targeted for a rendezvous (-1: none)
+    int targetBase = -1;           // id of the surface base targeted for landing navigation (-1: none)
     bool chuteDeployed = false, chuteCut = false, sailDeployed = false, legsDeployed = true;
     double chuteOpen = 0;          // canopy inflation 0..1
     bool destroyed = false;
@@ -185,12 +186,13 @@ struct Vessel {
     bool hidden = false;           // not drawn in the flight view or on the map (still simulated, can dock)
     Vec3d navBurn;                 // navigation: the velocity change still to make (world axes, m/s; set by the flight screen)
     bool showOrbit = true;         // its trajectory is drawn on the map
-    // ---- achievements: only a vessel launched from the surface of Earth and flown without fun modes counts
+    // ---- achievements: vessels launched from Earth or from a surface base's launch pad (without fun modes) count
     bool earthLaunch = false;      // launched from a pad or runway on Earth (not started elsewhere / in orbit)
+    uint64_t baseLaunchedFrom = 0; // bodies (bit = body index) whose surface base launch pad launched this vessel
     bool cheated = false;          // flown with infinite fuel or through hyperspace (sticky)
     bool reachedSpace = false;     // has been above the Karman line / out of Earth's sphere of influence
     uint64_t landedOn = 0, orbited = 0; // bodies (bit = body index) it has landed on / orbited
-    bool countsForRecords() const { return earthLaunch && !cheated && !debris; }
+    bool countsForRecords() const { return (earthLaunch || baseLaunchedFrom != 0) && !cheated && !debris; }
 
     // ---- telemetry (last step)
     double tThrust = 0, tAccel = 0, tDynP = 0, tHeatFlux = 0, tPowerGen = 0, tPowerUse = 0, tSolarFlux = 0;

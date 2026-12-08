@@ -1,4 +1,5 @@
 #include "achieve.hpp"
+#include "base.hpp"
 #include "i18n.hpp"
 #include "sim.hpp"
 #include <algorithm>
@@ -50,6 +51,11 @@ const std::vector<Def>& list(const Universe& U) {
             L.push_back({"high:" + n, Kind::HighOrbit, i});
         if (solidBody(U, i)) L.push_back({"land:" + n, Kind::Landing, i});
         L.push_back({"return:" + n, Kind::ReturnFrom, i});
+        if (baseAllowed(U, i, nullptr)) {
+            L.push_back({"base_liftoff:" + n, Kind::BaseLiftoff, i});
+            L.push_back({"base_orbit:" + n, Kind::BaseOrbit, i});
+            L.push_back({"base_earth:" + n, Kind::BaseToEarth, i});
+        }
     }
     return L;
 }
@@ -78,6 +84,9 @@ std::string title(const Universe& U, const Def& d) {
     case Kind::HighOrbit: return trf("High orbit: {0}", bn);
     case Kind::Landing: return trf("Landing: {0}", bn);
     case Kind::ReturnFrom: return trf("Back from {0}", bn);
+    case Kind::BaseLiftoff: return trf("Base liftoff: {0}", bn);
+    case Kind::BaseOrbit: return trf("Orbit from base: {0}", bn);
+    case Kind::BaseToEarth: return trf("Earthward from {0} base", bn);
     default: return d.id;
     }
 }
@@ -103,6 +112,9 @@ std::string description(const Universe& U, const Def& d) {
     case Kind::ReturnFrom:
         return solidBody(U, d.body) ? trf("Land on {0}, then return and land on Earth with the same vessel.", bn)
                                     : trf("Orbit {0}, then return and land on Earth with the same vessel.", bn);
+    case Kind::BaseLiftoff: return trf("Launch a vessel from a surface base on {0} and climb 1 km above the ground.", bn);
+    case Kind::BaseOrbit: return trf("Reach orbit around {0} with a vessel launched from a surface base on {0}.", bn);
+    case Kind::BaseToEarth: return trf("Launch a vessel from a surface base on {0} and land safely on Earth.", bn);
     default: return {};
     }
 }
@@ -129,18 +141,24 @@ bool World::checkAchievements() {
         if (!v.countsForRecords()) continue;
         const Body& b = U.bodies[v.ref];
         double alt = len(v.r) - b.radius;
-        // what this vessel has done (kept through docking and undocking)
-        if (v.ref != earth || alt > 100e3) v.reachedSpace = true;
+        double agl = len(v.r) - (b.radius + groundHeight(v.ref, U.bodyRot(v.ref, t).T() * v.r));
+        bool sameLaunchBody = !v.earthLaunch && v.ref >= 0 && v.ref < 64 && (v.baseLaunchedFrom & (1ull << v.ref)) != 0;
         Conic c;
         OrbitClass oc = orbitClassOf(*this, v, c);
         bool orbiting = oc == OrbitClass::Low || oc == OrbitClass::High || oc == OrbitClass::Synchronous || oc == OrbitClass::Spanning;
+        // what this vessel has done (kept through docking and undocking)
+        if (v.earthLaunch) {
+            if (v.ref != earth || alt > 100e3) v.reachedSpace = true;
+        } else if (v.baseLaunchedFrom != 0) {
+            if (!sameLaunchBody || orbiting || (b.atmTop > 0 ? alt > b.atmTop : alt > 100e3)) v.reachedSpace = true;
+        }
         if (v.ref < 64) {
-            if (v.landed) v.landedOn |= 1ull << v.ref;
+            if (v.landed && (!sameLaunchBody || v.reachedSpace)) v.landedOn |= 1ull << v.ref;
             if (orbiting) v.orbited |= 1ull << v.ref;
         }
         bool solar = b.system == "Solar System" && !b.isStar;
         // general
-        if (v.ref == earth && !v.landed && alt > 1000) award("liftoff", v);
+        if (v.earthLaunch && v.ref == earth && !v.landed && alt > 1000) award("liftoff", v);
         if (v.reachedSpace) award("space", v);
         if (v.ref == earth && v.landed && v.reachedSpace) award("return:space", v);
         if (v.ref == earth && b.atmTop > 0 && alt < b.atmTop && !v.landed) {
@@ -163,17 +181,28 @@ bool World::checkAchievements() {
         // the body it is at
         if (solar) {
             const std::string& n = b.name;
-            if (v.ref != earth) award("visit:" + n, v);
+            if (v.ref != earth && !sameLaunchBody) award("visit:" + n, v);
             if (oc == OrbitClass::Low) award("low:" + n, v);
             if (oc == OrbitClass::High || oc == OrbitClass::Synchronous) award("high:" + n, v);
-            if (v.landed && v.ref != earth && ach::solidBody(U, v.ref)) award("land:" + n, v);
+            if (v.landed && v.ref != earth && ach::solidBody(U, v.ref) && (!sameLaunchBody || v.reachedSpace)) award("land:" + n, v);
         }
         // home again: every body it landed on (or, for gas giants, orbited) before
-        if (v.ref == earth && v.landed) {
+        if (v.earthLaunch && v.ref == earth && v.landed) {
             for (int i = 0; i < U.count() && i < 64; i++) {
                 if (i == earth || U.bodies[i].isStar || U.bodies[i].system != "Solar System") continue;
                 uint64_t bit = 1ull << i;
                 if (ach::solidBody(U, i) ? (v.landedOn & bit) : (v.orbited & bit)) award("return:" + U.bodies[i].name, v);
+            }
+        }
+        // launched from a surface base on another Solar System body
+        if (v.baseLaunchedFrom != 0) {
+            for (int i = 0; i < U.count() && i < 64; i++) {
+                if (!(v.baseLaunchedFrom & (1ull << i))) continue;
+                if (i == earth || U.bodies[i].isStar || U.bodies[i].system != "Solar System" || !baseAllowed(U, i, nullptr)) continue;
+                const std::string& n = U.bodies[i].name;
+                if ((v.ref == i && !v.landed && agl > 1000.0) || v.ref != i) award("base_liftoff:" + n, v);
+                if (v.ref == i && orbiting) award("base_orbit:" + n, v);
+                if (v.ref == earth && v.landed) award("base_earth:" + n, v);
             }
         }
     }

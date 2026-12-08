@@ -7392,49 +7392,6 @@ bool ensureSkyCloudShader() {
     g_scLs = GetShaderLocation(g_skyCloudSh, "lightScale");
     return true;
 }
-
-// Procedural angular planetary rock / boulder mesh (cached once)
-Mesh g_rockMesh{};
-void ensureRockMesh() {
-    if (g_rockMesh.vaoId) return;
-    const int R = 6, S = 8;
-    std::vector<Vector3> P, N;
-    std::vector<Vector2> T;
-    std::vector<unsigned short> I;
-    for (int r = 0; r <= R; r++) {
-        float th = PI * r / R;
-        for (int s = 0; s <= S; s++) {
-            float ph = 2.0f * PI * s / S;
-            float x = sinf(th) * cosf(ph), y = sinf(th) * sinf(ph), z = cosf(th);
-            // Angular faceted volcanic/basalt rock perturbation
-            float d = 1.0f + 0.19f * sinf(x * 3.7f + y * 2.1f) + 0.14f * cosf(z * 4.3f - x * 2.9f) + 0.09f * sinf(y * 5.5f + z * 3.1f);
-            if (z < 0.0f) z *= 0.65f; // flatter base seated into the soil
-            P.push_back({x * d, y * d, z * d});
-            N.push_back({0, 0, 0});
-            T.push_back({(float)s / S, (float)r / R});
-        }
-    }
-    for (int r = 0; r < R; r++)
-        for (int s = 0; s < S; s++) {
-            int a = r * (S + 1) + s, b = a + 1, c = a + S + 1, d = c + 1;
-            I.push_back((unsigned short)a); I.push_back((unsigned short)c); I.push_back((unsigned short)d);
-            I.push_back((unsigned short)a); I.push_back((unsigned short)d); I.push_back((unsigned short)b);
-        }
-    for (size_t t = 0; t + 2 < I.size(); t += 3) {
-        Vector3 a = P[I[t]], b = P[I[t + 1]], c = P[I[t + 2]];
-        Vector3 n = Vector3CrossProduct(Vector3Subtract(b, a), Vector3Subtract(c, a));
-        for (int j = 0; j < 3; j++) N[I[t + j]] = Vector3Add(N[I[t + j]], n);
-    }
-    for (auto& n : N) n = Vector3Length(n) > 1e-6f ? Vector3Normalize(n) : Vector3{0, 0, 1};
-    g_rockMesh = allocMesh((int)P.size(), (int)I.size() / 3);
-    for (size_t i = 0; i < P.size(); i++) {
-        g_rockMesh.vertices[i * 3] = P[i].x; g_rockMesh.vertices[i * 3 + 1] = P[i].y; g_rockMesh.vertices[i * 3 + 2] = P[i].z;
-        g_rockMesh.normals[i * 3] = N[i].x; g_rockMesh.normals[i * 3 + 1] = N[i].y; g_rockMesh.normals[i * 3 + 2] = N[i].z;
-        g_rockMesh.texcoords[i * 2] = T[i].x; g_rockMesh.texcoords[i * 2 + 1] = T[i].y;
-    }
-    for (size_t i = 0; i < I.size(); i++) g_rockMesh.indices[i] = I[i];
-    UploadMesh(&g_rockMesh, false);
-}
 } // namespace
 
 bool setHdrBloom(bool on) {
@@ -7603,92 +7560,6 @@ void drawSkyClouds(const Universe& U, int body, const Vec3d& camRel, const Vec3d
     EndBlendMode();
 }
 
-void drawGroundScatter(const Universe& U, int body, const Vec3d& camRel, const Mat3d& rot, const Vec3d& sunDir,
-                       float light, float ambient, double camAboveGround, const Vec3d* avoidPos, const double* avoidRad, int avoidN) {
-    const Body& b = U.bodies[body];
-    if (b.isStar || b.gasGiant || camAboveGround > 280.0 || !terrain::map(body)) return;
-    ensureRockMesh();
-    DrawCtx c;
-    c.base = MatrixIdentity();
-    c.lightDir = sunDir;
-    c.light = light;
-    c.camPos = {0, 0, 0};
-    c.ambient = ambient;
-    setV3(shipShader, shipLight, sunDir);
-    setF(shipShader, shipLightI, light);
-    setF(shipShader, shipAmbient, ambient);
-    setV3(shipShader, shipCamPos, Vec3d{0, 0, 0});
-
-    // Body-fixed local tangent frame around camera's nadir point
-    Mat3d RT = rot.T();
-    Vec3d uBF = norm(RT * camRel);
-    // Deterministic local grid quantized in body-fixed lat/lon so rocks NEVER slide as the camera moves!
-    double latC = std::asin(clampd(uBF.z, -1.0, 1.0));
-    double lonC = std::atan2(uBF.y, uBF.x);
-    double cosLat = std::max(0.15, std::cos(latC));
-    const double cellM = 16.0;
-    double dLat = cellM / b.radius;
-    double dLon = cellM / (b.radius * cosLat);
-    int iLat0 = (int)std::floor(latC / dLat);
-    int iLon0 = (int)std::floor(lonC / dLon);
-    auto hashU = [](uint64_t x) -> float {
-        x = (x ^ (x >> 30)) * 0xbf58476d1ce4e5b9ULL;
-        x = (x ^ (x >> 27)) * 0x94d049bb133111ebULL;
-        x = x ^ (x >> 31);
-        return (float)(x & 0xFFFFFFu) / 16777215.0f;
-    };
-    auto ch = [](float v) { return (unsigned char)std::clamp(v * 255.f, 22.f, 230.f); };
-    // Natural body-matched basalt/regolith rock tint
-    float baseR = b.colA.x * 0.62f + b.colB.x * 0.25f + 0.08f;
-    float baseG = b.colA.y * 0.62f + b.colB.y * 0.25f + 0.08f;
-    float baseB = b.colA.z * 0.62f + b.colB.z * 0.25f + 0.08f;
-    FinScope fin(FIN_CONCRETE);
-    const int RAD = 7;
-    for (int dy = -RAD; dy <= RAD; dy++) {
-        for (int dx = -RAD; dx <= RAD; dx++) {
-            int gx = iLon0 + dx, gy = iLat0 + dy;
-            uint64_t key = ((uint64_t)(uint32_t)gx << 32) ^ (uint64_t)(uint32_t)gy ^ ((uint64_t)body * 0x9e3779b97f4a7c15ULL);
-            float dens = hashU(key + 1u);
-            int count = dens > 0.72f ? 2 : (dens > 0.34f ? 1 : 0);
-            for (int k = 0; k < count; k++) {
-                uint64_t hk = key + (uint64_t)k * 1315423911ULL;
-                double lat = (gy + 0.1 + 0.8 * hashU(hk + 7u)) * dLat;
-                double lon = (gx + 0.1 + 0.8 * hashU(hk + 13u)) * dLon;
-                if (std::fabs(lat) > PI * 0.495) continue;
-                Vec3d dirBF{std::cos(lat) * std::cos(lon), std::cos(lat) * std::sin(lon), std::sin(lat)};
-                double h = terrain::height(body, dirBF);
-                if (b.surf == Surf::Earth && h < 1.2) continue; // skip ocean / beach surf
-                Vec3d posW = rot * (dirBF * (b.radius + h)) - camRel;
-                double dist = len(posW);
-                if (dist > 125.0 || dist < 1.2) continue;
-                bool skip = false;
-                for (int ai = 0; ai < avoidN; ai++) {
-                    if (len(posW - avoidPos[ai]) < avoidRad[ai]) { skip = true; break; }
-                }
-                if (skip) continue;
-                float rSz = 0.18f + 1.35f * std::pow(hashU(hk + 29u), 2.3f);
-                // Fade distant rocks smoothly down in size so they never pop in
-                float distScale = 1.0f - (float)std::clamp((dist - 80.0) / 45.0, 0.0, 1.0);
-                rSz *= distScale;
-                if (rSz < 0.08f) continue;
-                float sx = rSz * (0.75f + 0.65f * hashU(hk + 41u));
-                float sy = rSz * (0.75f + 0.65f * hashU(hk + 53u));
-                float sz = rSz * (0.42f + 0.45f * hashU(hk + 67u));
-                Vec3d upW = norm(rot * dirBF);
-                Vec3d e1 = anyPerp(upW), e2 = cross(upW, e1);
-                double yaw = hashU(hk + 83u) * TAU;
-                Mat3d rockR = Mat3d::fromCols(e1 * std::cos(yaw) + e2 * std::sin(yaw),
-                                              e2 * std::cos(yaw) - e1 * std::sin(yaw), upW);
-                float tone = 0.74f + 0.38f * hashU(hk + 97u);
-                Color rc{ch(baseR * tone), ch(baseG * tone), ch(baseB * tone), 255};
-                g_uv = {rSz * 2.5f, rSz * 2.5f};
-                g_scale = {sx, sy, sz};
-                piece(c, g_rockMesh, toMatrix(rockR, posW + upW * (sz * 0.25), sx, sy, sz), rc, 0.f);
-            }
-        }
-    }
-}
-
 void drawSmokePuff(Vector3 pos, float size, Color c, bool additive) {
     if (g_shadowPass || c.a == 0 || size <= 0.01f) return;
     ensureSmokeTex();
@@ -7723,7 +7594,6 @@ void shutdownExtra() {
     if (shaderOk(g_cloudSh)) { UnloadShader(g_cloudSh); g_cloudSh = {}; }
     if (shaderOk(g_skyCloudSh)) { UnloadShader(g_skyCloudSh); g_skyCloudSh = {}; }
     if (g_smokeTex.id) { UnloadTexture(g_smokeTex); g_smokeTex = {}; }
-    if (g_rockMesh.vaoId) { UnloadMesh(g_rockMesh); g_rockMesh = {}; }
     if (shaderOk(g_depthSh)) { UnloadShader(g_depthSh); g_depthSh = {}; }
     for (Texture2D& t : g_baseTex)
         if (t.id) { UnloadTexture(t); t = {}; }

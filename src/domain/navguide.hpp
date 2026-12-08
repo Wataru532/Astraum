@@ -7,9 +7,11 @@
 #pragma once
 #include <string>
 #include "mathx.hpp"
+#include "mission.hpp"
 
 struct World;
 struct Vessel;
+struct SurfaceBase;
 
 namespace navg {
 
@@ -66,5 +68,28 @@ bool nearestPorts(const World& W, const Vessel& a, const Vessel& t, int& ia, int
 // drop cached rendezvous plans (on world load, new game, rewind) and wait for any in-flight search
 void invalidate();
 void shutdown();
+
+// ---- Surface base landing navigation
+// Safe, levelled landing zone beside a surface base (east, north of the base centre [m])
+constexpr double BASE_LAND_X = -120.0, BASE_LAND_Y = 160.0;
+Vec3d baseLandingDir(const World& W, const SurfaceBase& b);
+
+enum class BaseMode { None, EnRouteBody, PlaneAlign, Deorbit, CoastDescent, Braking, Terminal, LandedNear, LandedFar };
+
+struct BaseGuidance {
+    BaseMode mode = BaseMode::None;
+    mission::Plan transfer;
+    double tBurn = -1, dv = 0, dvPro = 0, dvNrm = 0, dvRad = 0;
+    Vec3d burn;
+    double planeOffDeg = 0;
+    double distBase = 0, horizDist = 0, altGround = 0;
+    double hSpeed = 0, vSpeed = 0, bearingDeg = 0;
+    double throttleRec = 0, tTouchdown = -1;
+    bool predValid = false;
+    Vec3d predDirBF;
+    std::string message;
+};
+
+BaseGuidance computeBase(const World& W, const Vessel& a, const SurfaceBase& b);
 
 } // namespace navg

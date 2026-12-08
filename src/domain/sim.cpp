@@ -262,7 +262,7 @@ void World::repairExplored() {
         if (b == earth || !(explored[b] & 4)) continue;
         bool evidence = achievements.count("land:" + U.bodies[b].name) > 0;
         for (const Vessel& v : vessels)
-            if (b < 64 && (v.landedOn >> b & 1ull) && v.earthLaunch) evidence = true;
+            if (b < 64 && (v.landedOn >> b & 1ull) && (v.earthLaunch || v.baseLaunchedFrom != 0)) evidence = true;
         for (const SurfaceBase& sb : bases)
             if (sb.body == b) evidence = true;
         if (!evidence) explored[b] &= ~4u;
@@ -731,6 +731,23 @@ Vec3d World::targetDirection(const Vessel& v, SAS mode) const {
                     if (len(d) < 0.1) return {};
                     return mode == SAS::Target ? norm(d) : -norm(d);
                 }
+        if (v.targetBase > 0) {
+            int bi = findBase(*this, v.targetBase);
+            if (bi >= 0) {
+                const SurfaceBase& sb = bases[bi];
+                if (sb.body == v.ref) {
+                    Vec3d lzDir = navg::baseLandingDir(*this, sb);
+                    Vec3d lzW = U.bodyRot(sb.body, t) * (lzDir * (U.bodies[sb.body].radius + groundHeight(sb.body, lzDir)));
+                    Vec3d d = lzW - v.r;
+                    if (len(d) < 0.1) return {};
+                    return mode == SAS::Target ? norm(d) : -norm(d);
+                } else if (sb.body >= 0 && sb.body < U.count()) {
+                    Vec3d d = U.relPos(states, sb.body, v.ref) - v.r;
+                    if (len(d) < 1) return {};
+                    return mode == SAS::Target ? norm(d) : -norm(d);
+                }
+            }
+        }
         if (v.target < 0) return {};
         Vec3d d = U.relPos(states, v.target, v.ref) - v.r;
         if (len(d) < 1) return {};
@@ -3514,7 +3531,7 @@ void World::update(double realDt) {
     for (auto& v : vessels) {
         // only what was flown there counts: a rover started on the Moon from the CAD designer, a craft placed in
         // orbit or a spent stage is no exploration (the same rule as the achievements, fun modes allowed)
-        if (v.destroyed || !v.earthLaunch || v.debris) continue;
+        if (v.destroyed || !(v.earthLaunch || v.baseLaunchedFrom != 0) || v.debris) continue;
         int b = v.ref;
         unsigned before = explored[b];
         explored[b] |= 1;
@@ -3989,7 +4006,13 @@ int World::launch(const Craft& craft) {
     v.legsDeployed = true;
     v.launchTime = t;
     v.sas = SAS::Stability;
-    v.earthLaunch = true;                   // (a real launch, from Earth or a base: counts for achievements; other starts clear it)
+    if (pad.baseId > 0) {
+        v.earthLaunch = false;
+        v.baseLaunchedFrom = (padBody >= 0 && padBody < 64) ? (1ull << padBody) : 0;
+    } else {
+        v.earthLaunch = true;                   // (a real launch from Earth or a surface base: counts for achievements; other starts clear it)
+        v.baseLaunchedFrom = 0;
+    }
     v.cheated = settings.infiniteFuel;
     pinLanded(*this, v, t);
     if (v.hasFairing) v.legsDeployed = false; // landing legs of a payload are folded inside the fairing
@@ -4018,6 +4041,7 @@ int World::launchAircraft(const Craft& craft, int body) {
     Vessel& v = vessels[idx];
     const Body& b = U.bodies[body];
     v.earthLaunch = body == earth; // a rover on the Moon, a helicopter on Mars: started there, no achievements
+    v.baseLaunchedFrom = 0;
     Vec3d upF, east, north;
     if (body == earth) {
         const LaunchSite& site = LAUNCH_SITES[std::clamp(settings.launchSite, 0, LAUNCH_SITE_COUNT - 1)];
@@ -4386,7 +4410,9 @@ void World::checkDocking() {
                 alignVesselFrameToEngines(A);
                 awardDocking(A, b);
                 // the joint vessel: counts only if both did, and has done what either did
-                A.earthLaunch = A.earthLaunch && b.earthLaunch;
+                bool bothCount = A.countsForRecords() && b.countsForRecords();
+                A.earthLaunch = bothCount && (A.earthLaunch || b.earthLaunch);
+                A.baseLaunchedFrom = bothCount ? (A.baseLaunchedFrom | b.baseLaunchedFrom) : 0;
                 A.cheated = A.cheated || b.cheated;
                 A.reachedSpace = A.reachedSpace || b.reachedSpace;
                 A.landedOn |= b.landedOn;
@@ -4562,6 +4588,7 @@ bool World::undock(Vessel& v, int port) {
     nv.rcs = v.rcs;
     nv.launchTime = t;
     nv.earthLaunch = v.earthLaunch; // (both parts keep what the joint vessel did)
+    nv.baseLaunchedFrom = v.baseLaunchedFrom;
     nv.cheated = v.cheated;
     nv.reachedSpace = v.reachedSpace;
     nv.landedOn = v.landedOn;
@@ -4715,6 +4742,7 @@ bool World::releasePayload(Vessel& v) {
     nv.sas = nv.hasControl ? SAS::Stability : SAS::Off;
     nv.launchTime = t;
     nv.earthLaunch = v.earthLaunch;
+    nv.baseLaunchedFrom = v.baseLaunchedFrom;
     nv.cheated = v.cheated;
     nv.reachedSpace = v.reachedSpace;
     nv.landedOn = v.landedOn;
@@ -4893,6 +4921,7 @@ int World::launchInOrbit(const Craft& craft, int nearId, double dist) {
     if (idx < 0 || idx >= (int)vessels.size()) return idx;
     Vessel& v = vessels[idx];
     v.earthLaunch = false; // (placed in orbit, not flown there: no achievements)
+    v.baseLaunchedFrom = 0;
     const Vessel* near = nullptr;
     for (const Vessel& o : vessels)
         if (o.id == nearId && !o.destroyed && !o.landed) near = &o;
@@ -4980,6 +5009,7 @@ void World::toggleLegs(Vessel& v) {
 void World::placeInOrbit(Vessel& v, double alt) {
     jettisonFairing(v, false); // a start in orbit: the fairing is long gone
     v.earthLaunch = false;
+    v.baseLaunchedFrom = 0;
     const Body& b = U.bodies[v.ref];
     Vec3d rh = norm(v.r);
     Vec3d pole = b.poleFrame.col(2);
@@ -5144,12 +5174,12 @@ std::string World::serialize() const {
           << " " << v.q.w << " " << v.q.x << " " << v.q.y << " " << v.q.z << " " << v.w.x << " " << v.w.y << " " << v.w.z << "\n";
         f << "flags " << v.landed << " " << v.ignited << " " << v.chuteDeployed << " " << v.chuteCut << " " << v.sailDeployed << " "
           << v.legsDeployed << " " << (int)v.sas << " " << v.target << " " << v.throttle << " " << v.charge << " " << v.launchTime << " "
-          << v.solarDeployed << " " << v.rcs << " " << v.chuteOpen << " " << (int)v.rcsSource << " " << (int)v.debris << " " << v.targetVessel << "\n";
+          << v.solarDeployed << " " << v.rcs << " " << v.chuteOpen << " " << (int)v.rcsSource << " " << (int)v.debris << " " << v.targetVessel << " " << v.targetBase << "\n";
         f << "land " << v.landPos.x << " " << v.landPos.y << " " << v.landPos.z << " " << v.landQ.w << " " << v.landQ.x << " " << v.landQ.y
           << " " << v.landQ.z << "\n";
         f << "view " << v.hidden << " " << v.showOrbit << "\n";
         f << "mech " << v.flapStage << " " << v.flapPos << " " << v.bayOpen << " " << v.bayT << " " << v.spool << "\n";
-        f << "record " << v.earthLaunch << " " << v.cheated << " " << v.reachedSpace << " " << v.landedOn << " " << v.orbited << "\n";
+        f << "record " << v.earthLaunch << " " << v.cheated << " " << v.reachedSpace << " " << v.landedOn << " " << v.orbited << " " << v.baseLaunchedFrom << "\n";
         f << "props " << v.prop.size();
         for (double p : v.prop) f << " " << p;
         f << "\nheats " << v.heat.size();
@@ -5269,13 +5299,15 @@ bool World::deserialize(const std::string& text) {
             cur.showOrbit = o != 0;
         } else if (key == "record" && inVessel) {
             int el = 0, ch = 1, rs = 0;
-            unsigned long long lo = 0, ob = 0;
+            unsigned long long lo = 0, ob = 0, bl = 0;
             if (ls >> el >> ch >> rs >> lo >> ob) {
+                if (!(ls >> bl)) bl = 0;
                 cur.earthLaunch = el != 0;
                 cur.cheated = ch != 0;
                 cur.reachedSpace = rs != 0;
                 cur.landedOn = lo;
                 cur.orbited = ob;
+                cur.baseLaunchedFrom = bl;
             }
         }
         else if (key == "explored") {
@@ -5308,8 +5340,9 @@ bool World::deserialize(const std::string& text) {
             if (ls >> rs) cur.rcsSource = (RcsSource)std::clamp(rs, 0, 2);
             int db = 0;
             if (ls >> db) cur.debris = db != 0;
-            int tv = -1;
+            int tv = -1, tb = -1;
             if (ls >> tv) cur.targetVessel = tv;
+            if (ls >> tb) cur.targetBase = tb;
             cur.sas = (SAS)std::clamp(sas, 0, (int)SAS::COUNT - 1);
         } else if (key == "mech" && inVessel) {
             int fs = 0, bo = 0;

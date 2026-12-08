@@ -10,7 +10,7 @@ namespace ach {
 
 enum class Kind {
     Liftoff, Space, Supersonic, Hypersonic, SafeReturn, Docking, Geostationary, Interplanetary, SunDiver, SolarEscape,
-    Visit, LowOrbit, HighOrbit, Landing, ReturnFrom, COUNT
+    Visit, LowOrbit, HighOrbit, Landing, ReturnFrom, BaseLiftoff, BaseOrbit, BaseToEarth, COUNT
 };
 
 struct Def {

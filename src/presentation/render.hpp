@@ -137,9 +137,6 @@ void drawCloudLayer(const Universe& U, int body, const Vec3d& center, double rad
 // Analytical overhead sky cloud dome for low altitudes (smooth fade through cloud deck, zero mesh sagitta pop)
 void drawSkyClouds(const Universe& U, int body, const Vec3d& camRel, const Vec3d& fwd, const Vec3d& up,
                    float fovyDeg, const Mat3d& rot, const Vec3d& sunDir, float lightScale);
-// Procedural deterministic ground rocks / boulders around the camera on solid bodies
-void drawGroundScatter(const Universe& U, int body, const Vec3d& camRel, const Mat3d& rot, const Vec3d& sunDir,
-                       float light, float ambient, double camAboveGround, const Vec3d* avoidPos, const double* avoidRad, int avoidN);
 // Soft volumetric billboard particle (pad exhaust steam / water deluge / regolith landing dust)
 void drawSmokePuff(Vector3 pos, float size, Color c, bool additive = false);
 void drawGlow(Vector3 pos, float size, Color c);

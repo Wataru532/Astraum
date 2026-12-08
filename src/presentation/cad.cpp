@@ -1020,15 +1020,24 @@ std::vector<PaletteItem> paletteItems(int cat) {
         case PK::Wheel: f = Func::Wheel; break;
         case PK::Docking: f = Func::Docking; break;
         case PK::Antenna:
-        case PK::GridFin: f = Func::Structure; break;
+        case PK::GridFin:
+        case PK::Module: f = Func::Structure; break;
         default: continue;
         }
         int group = (f == Func::Engine || f == Func::Rotor || f == Func::Jet) ? 2
                   : (f == Func::Command || f == Func::CMG || f == Func::RCS || d.kind == PK::GridFin) ? 1 : 3;
         if (d.cat == Cat::Aircraft) group = 4; // rotors, jets, the rocket-plane engine, gear and rover wheels
+        if (d.cat == Cat::Base) group = 5;     // surface base modules
         if (group != cat) continue;
-        v.push_back({d.name, funcName(f), [f, i] { return makeComponent(f, i); },
-                     f == Func::Engine ? Icon::Flame : f == Func::Command ? Icon::Ship : Icon::Bolt});
+        std::string sub = funcName(f);
+        Icon ic = f == Func::Engine ? Icon::Flame : f == Func::Command ? Icon::Ship : Icon::Bolt;
+        if (d.kind == PK::Module) {
+            sub = d.moduleKw > 0 ? trf("Base module  ·  {0} kW", num(d.moduleKw, 0))
+                : d.crew > 0     ? trf("Base module  ·  {0} crew", std::to_string(d.crew))
+                                 : tr("Base module");
+            ic = d.moduleKw > 0 ? Icon::Bolt : Icon::Base;
+        }
+        v.push_back({d.name, sub, [f, i] { return makeComponent(f, i); }, ic});
     }
     return v;
 }
@@ -1321,6 +1330,10 @@ void propertiesPanel(App& app, Rectangle R) {
             }
         }
         y += 34;
+        if (k.def >= 0 && k.def < (int)CATALOG.defs.size() && CATALOG.defs[k.def].kind == PK::Module && CATALOG.defs[k.def].baseModule >= 0) {
+            y = wrap(trf("Unloads on landing as: {0}", tr(moduleKindName((ModuleKind)CATALOG.defs[k.def].baseModule))),
+                     x, y, w, 12, col::accent) + 8;
+        }
     }
     // shape
     text("SHAPE", x, y + 6, 12, col::faint, true);
@@ -1382,6 +1395,10 @@ void propertiesPanel(App& app, Rectangle R) {
         int dr;
         if (cycleRow(x, y, w, "Retracts", fv, dr)) k.foldDir = ((k.foldDir + dr) % 4 + 4) % 4;
         y += 34;
+        if (k.def >= 0 && k.def < (int)CATALOG.defs.size() && CATALOG.defs[k.def].kind == PK::Module && CATALOG.defs[k.def].baseModule >= 0) {
+            y = wrap(trf("Unloads on landing as: {0}", tr(moduleKindName((ModuleKind)CATALOG.defs[k.def].baseModule))),
+                     x, y, w, 12, col::accent) + 8;
+        }
     }
     if (k.shape == Shape::Loft) {
         struct F { const char* label; double* v; double lo, hi; };
@@ -1469,6 +1486,10 @@ void propertiesPanel(App& app, Rectangle R) {
         bool cg = k.cargo != 0;
         if (toggle({x, y, w, 30}, "Payload (released from the bay)", cg)) k.cargo = cg ? 1 : 0;
         y += 34;
+        if (k.def >= 0 && k.def < (int)CATALOG.defs.size() && CATALOG.defs[k.def].kind == PK::Module && CATALOG.defs[k.def].baseModule >= 0) {
+            y = wrap(trf("Unloads on landing as: {0}", tr(moduleKindName((ModuleKind)CATALOG.defs[k.def].baseModule))),
+                     x, y, w, 12, col::accent) + 8;
+        }
     }
     if (k.func != Func::Fairing && k.func != Func::CargoBay) {
         Rectangle fb{x, y, w, 32};
@@ -1570,6 +1591,10 @@ void propertiesPanel(App& app, Rectangle R) {
             tooltip(k.stage == 0 ? tr("Put the side boosters in Stage 1 and this engine in Stage 2 to light it at lift-off beside them")
                                  : tr("An engine in a later group can already burn from an earlier one: Space then drops the earlier group only"));
         y += 34;
+        if (k.def >= 0 && k.def < (int)CATALOG.defs.size() && CATALOG.defs[k.def].kind == PK::Module && CATALOG.defs[k.def].baseModule >= 0) {
+            y = wrap(trf("Unloads on landing as: {0}", tr(moduleKindName((ModuleKind)CATALOG.defs[k.def].baseModule))),
+                     x, y, w, 12, col::accent) + 8;
+        }
     }
     {
         float fx = propRow(x, y, w, "Mass override (0 = auto)");
@@ -2238,9 +2263,9 @@ void cadFrame(App& app) {
     Rectangle L{12, 68, 320, H - 80};
     panel(L);
     text("ADD", L.x + 16, L.y + 14, 13, col::dim, true);
-    const char* cats[] = {"Shapes", "Command", "Engines", "Systems", "Aircraft"};
+    const char* cats[] = {"Shapes", "Command", "Engines", "Systems", "Aircraft", "Base"};
     float cx = L.x + 14, cy = L.y + 36;
-    for (int i = 0; i < 5; i++) {
+    for (int i = 0; i < 6; i++) {
         float cw = measure(tr(cats[i]), 14, true).x + 22;
         if (cx + cw > L.x + L.width - 12) { cx = L.x + 14; cy += 32; } // (a second row when the names are long)
         if (chip({cx, cy, cw, 26}, tr(cats[i]), paletteCat == i) && !modal) paletteCat = i;
@@ -2551,7 +2576,7 @@ void cadDebugSet(int s, int tab) {
     rightTab = tab;
 }
 
-void cadDebugPalette(int cat) { paletteCat = std::clamp(cat, 0, 4); } // (autotest)
+void cadDebugPalette(int cat) { paletteCat = std::clamp(cat, 0, 5); } // (autotest)
 // (autotest) the CAD's own operations on the current craft: select all / these components, Duplicate, Mirror X,
 // add a design, the open dialog in a mode
 void cadDebugSelect(const std::vector<int>& s) {

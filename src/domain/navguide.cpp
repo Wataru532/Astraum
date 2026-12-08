@@ -1,4 +1,5 @@
 #include "navguide.hpp"
+#include "base.hpp"
 #include "i18n.hpp"
 #include "orbit.hpp"
 #include "sim.hpp"
@@ -451,6 +452,267 @@ void shutdown() {
     if (P.running && P.job.valid()) P.job.wait();
     P.running = false;
     invalidate();
+}
+
+Vec3d baseLandingDir(const World& W, const SurfaceBase& b) {
+    double R = (b.body >= 0 && b.body < W.U.count()) ? W.U.bodies[b.body].radius : 1e6;
+    return baseDir(b, R, BASE_LAND_X, BASE_LAND_Y);
+}
+
+BaseGuidance computeBase(const World& W, const Vessel& a, const SurfaceBase& b) {
+    BaseGuidance g;
+    const Universe& U = W.U;
+    if (a.destroyed || b.body < 0 || b.body >= U.count()) return g;
+    if (a.ref != b.body) {
+        g.mode = BaseMode::EnRouteBody;
+        g.transfer = mission::compute(W, a, b.body);
+        g.burn = g.transfer.burn;
+        g.tBurn = g.transfer.tBurn;
+        g.dv = g.transfer.dv;
+        g.distBase = len(U.relPos(W.states, b.body, a.ref) - a.r);
+        g.message = g.transfer.message.empty()
+                        ? trf("Follow mission guidance to reach {0}, then descend to {1}.", tr(U.bodies[b.body].name), b.name)
+                        : tr(g.transfer.message);
+        return g;
+    }
+
+    int B = b.body;
+    const Body& body = U.bodies[B];
+    double R = body.radius;
+    Vec3d uBase = baseCentreDir(b);
+    Vec3d uLZ = baseLandingDir(W, b);
+    double hLZ = W.groundHeight(B, uLZ), rLZ = R + hLZ;
+    Mat3d Rb = U.bodyRot(B, W.t);
+    Vec3d omega = U.angVel(B);
+    Vec3d pLZ = Rb * (uLZ * rLZ);
+    Vec3d vLZ = cross(omega, pLZ);
+
+    Vec3d uV = norm(Rb.T() * a.r);
+    double hV = W.groundHeight(B, uV);
+    g.altGround = len(a.r) - (R + hV);
+    double distBaseCenter = std::acos(clampd(dot(uV, uBase), -1.0, 1.0)) * R;
+    g.horizDist = std::acos(clampd(dot(uV, uLZ), -1.0, 1.0)) * R;
+    g.distBase = len(pLZ - a.r);
+
+    Vec3d vs = W.surfaceVel(a);
+    Vec3d up = norm(a.r);
+    g.vSpeed = dot(vs, up);
+    g.hSpeed = len(vs - up * g.vSpeed);
+
+    Vec3d pole = body.poleFrame.col(2) * (body.rotRate < 0 ? -1.0 : 1.0);
+    Vec3d east = cross(pole, up);
+    if (len(east) < 1e-6) east = anyPerp(up);
+    east = norm(east);
+    Vec3d north = cross(up, east);
+    Vec3d toLZ = Rb * uLZ - up * dot(Rb * uLZ, up);
+    if (len(toLZ) > 1e-9) {
+        double az = std::atan2(dot(toLZ, east), dot(toLZ, north)) / DEG;
+        g.bearingDeg = az < 0 ? az + 360.0 : az;
+    }
+
+    if (a.landed) {
+        g.distBase = distBaseCenter;
+        if (distBaseCenter <= BASE_REACH) {
+            g.mode = BaseMode::LandedNear;
+            g.message = tr("Within base reach (3 km): ready to unload modules or transfer crew.");
+        } else {
+            g.mode = BaseMode::LandedFar;
+            g.message = trf("On surface  ·  {0} to {1}", formatDist(distBaseCenter), b.name);
+        }
+        return g;
+    }
+
+    double mass = std::max(W.vesselMass(a), 1.0);
+    double Fbest = 0;
+    {
+        double amt[PROP_N], cap[PROP_N], sa, sc, Fv = 0, md;
+        stageResources(a, amt, cap, sa, sc, Fv, md);
+        Fbest = Fv;
+    }
+    if (Fbest <= 0) {
+        for (size_t i = 0; i < a.comps.size() && i < a.phys.size(); i++) {
+            if (a.comps[i].func == Func::Engine || a.comps[i].func == Func::Jet)
+                Fbest = std::max(Fbest, a.phys[i].thrustVac);
+        }
+    }
+    double gSurf = surfaceGravity(body);
+    double aAvail = Fbest > 0 ? clampd(Fbest / mass, std::max(2.2 * gSurf, 2.5), 35.0) : std::max(3.0 * gSurf, 8.0);
+
+    Conic c = stateToConic(a.r, a.v, body.GM);
+    double soi = body.parent >= 0 ? body.soi : 1e300;
+    bool closed = c.valid && c.e < 1.0 && c.ap < soi;
+    if (c.valid && c.pe < rLZ + 5000.0) {
+        double nuHit = 0.0;
+        if (c.pe < rLZ && c.e > 1e-6) {
+            double cs = clampd((c.p / std::max(rLZ, 1.0) - 1.0) / c.e, -1.0, 1.0);
+            double nAbs = std::acos(cs);
+            double nuWrapped = std::atan2(std::sin(c.nu), std::cos(c.nu));
+            nuHit = nuWrapped <= 0 ? -nAbs : 0.0;
+        }
+        double dtHit = timeToTrueAnomaly(c, nuHit);
+        if (dtHit < 0 || dtHit > 8 * DAY) dtHit = timeToTrueAnomaly(c, 0);
+        if (dtHit >= 0 && dtHit < 8 * DAY) {
+            Vec3d rH = a.r, vH = a.v;
+            keplerPropagate(rH, vH, body.GM, dtHit);
+            g.predDirBF = norm(U.bodyRot(B, W.t + dtHit).T() * rH);
+            g.predValid = true;
+        }
+    }
+
+    double gateAlt = body.atmP0 >= 5000.0 ? 0.25 * body.atmTop : clampd(0.0018 * R, 1500.0, 4500.0);
+    double gateCeil = std::max(gateAlt * 2.2, body.atmTop > 0 ? body.atmTop : 8000.0);
+    if (closed && c.pe > rLZ + gateCeil) {
+        Vec3d H = norm(cross(a.r, a.v));
+        double rMean = 0.5 * (c.pe + c.ap);
+        double tFall = PI * std::sqrt(std::pow(0.5 * (rMean + rLZ + gateAlt), 3) / body.GM);
+        double vGate = std::sqrt(body.GM / (rLZ + gateAlt));
+        double tBrakeEst = vGate / std::max(0.7 * aAvail, 1.0);
+        double leadDeg = body.atmP0 >= 5000.0 ? -10.0 : (body.atmP0 > 1.0 ? 2.5 : 0.0);
+        auto aimAt = [&](double tArr) {
+            Vec3d uI = norm(U.bodyRot(B, tArr) * uLZ);
+            if (std::fabs(leadDeg) > 0.01) {
+                Vec3d tang = cross(H, uI);
+                if (len(tang) > 1e-6) {
+                    tang = norm(tang);
+                    double ang = leadDeg * DEG;
+                    uI = norm(uI * std::cos(ang) + tang * std::sin(ang));
+                }
+            }
+            return uI;
+        };
+
+        double dtDep = 0.5 * c.period;
+        Vec3d uAimNow = aimAt(W.t + dtDep + tFall + 0.35 * tBrakeEst);
+        for (int it = 0; it < 2; it++) {
+            Vec3d uP = uAimNow - H * dot(uAimNow, H);
+            if (len(uP) < 1e-6) uP = anyPerp(H);
+            uP = norm(uP);
+            Vec3d depDir = -uP;
+            double nuDep = std::atan2(dot(depDir, c.Q), dot(depDir, c.P));
+            double tw = timeToTrueAnomaly(c, nuDep);
+            if (tw >= 0) dtDep = tw;
+            uAimNow = aimAt(W.t + dtDep + tFall + 0.35 * tBrakeEst);
+        }
+        g.planeOffDeg = std::asin(clampd(dot(H, uAimNow), -1.0, 1.0)) / DEG;
+        if (std::fabs(g.planeOffDeg) > 0.5) {
+            double dtNode = 0.25 * c.period;
+            Vec3d uAimN = aimAt(W.t + dtNode + 0.25 * c.period + tFall);
+            for (int it = 0; it < 2; it++) {
+                Vec3d uP = uAimN - H * dot(uAimN, H);
+                if (len(uP) < 1e-6) uP = anyPerp(H);
+                uP = norm(uP);
+                Vec3d nodeDir = norm(cross(uP, H));
+                double nu1 = std::atan2(dot(nodeDir, c.Q), dot(nodeDir, c.P));
+                double nu2 = std::atan2(dot(-nodeDir, c.Q), dot(-nodeDir, c.P));
+                double t1 = timeToTrueAnomaly(c, nu1), t2 = timeToTrueAnomaly(c, nu2);
+                dtNode = (t1 >= 0 && (t2 < 0 || t1 <= t2)) ? t1 : t2;
+                if (dtNode < 0) dtNode = 0;
+                uAimN = aimAt(W.t + dtNode + 0.25 * c.period + tFall);
+            }
+            Vec3d rn = a.r, vn = a.v;
+            keplerPropagate(rn, vn, body.GM, dtNode);
+            Vec3d Hdes = cross(norm(rn), uAimN);
+            if (len(Hdes) < 1e-6) Hdes = H;
+            else {
+                Hdes = norm(Hdes);
+                if (dot(Hdes, H) < 0) Hdes = -Hdes;
+            }
+            Vec3d vDes = vn - Hdes * dot(vn, Hdes);
+            if (len(vDes) > 1e-6) vDes = norm(vDes) * len(vn);
+            Vec3d dvVec = vDes - vn;
+            if (len(dvVec) > 1.5) {
+                g.mode = BaseMode::PlaneAlign;
+                g.tBurn = W.t + dtNode;
+                g.dv = len(dvVec);
+                Vec3d pro = norm(vn), rad = norm(cross(vn, H));
+                g.dvPro = dot(dvVec, pro);
+                g.dvNrm = dot(dvVec, H);
+                g.dvRad = dot(dvVec, rad);
+                Vec3d proNow = norm(a.v), radNow = norm(cross(a.v, H));
+                g.burn = proNow * g.dvPro + H * g.dvNrm + radNow * g.dvRad;
+                g.message = tr("Align orbital plane along the orange burn marker (SAS Burn) so the track passes over the base.");
+                return g;
+            }
+        }
+
+        Vec3d r1 = a.r, v1 = a.v;
+        keplerPropagate(r1, v1, body.GM, dtDep);
+        double R1 = len(r1), rPe = rLZ + gateAlt;
+        double aDeorbit = 0.5 * (R1 + rPe);
+        double vReq = std::sqrt(std::max(0.0, body.GM * (2.0 / R1 - 1.0 / aDeorbit)));
+        Vec3d Hdes = cross(-norm(r1), uAimNow);
+        if (len(Hdes) < 1e-6) Hdes = H;
+        else {
+            Hdes = norm(Hdes);
+            if (dot(Hdes, H) < 0) Hdes = -Hdes;
+        }
+        Vec3d tDir = norm(cross(Hdes, norm(r1)));
+        Vec3d dvVec = tDir * vReq - v1;
+        g.mode = BaseMode::Deorbit;
+        g.tBurn = W.t + dtDep;
+        g.dv = len(dvVec);
+        Vec3d pro = norm(v1), rad = norm(cross(v1, H));
+        g.dvPro = dot(dvVec, pro);
+        g.dvNrm = dot(dvVec, H);
+        g.dvRad = dot(dvVec, rad);
+        Vec3d proNow = norm(a.v), radNow = norm(cross(a.v, H));
+        g.burn = proNow * g.dvPro + H * g.dvNrm + radNow * g.dvRad;
+        g.message = tr("Burn along the orange marker (SAS Burn) opposite the base to drop periapsis over the landing zone.");
+        return g;
+    }
+
+    // Sub-orbital / low-periapsis descent & powered landing guidance
+    Vec3d p = a.r - pLZ, u = a.v - vLZ, upLZ = norm(pLZ);
+    double gLocal = body.GM / len2(a.r);
+    Vec3d gVec = -up * gLocal;
+    double aHoriz = 0.72 * std::sqrt(std::max(aAvail * aAvail - gLocal * gLocal, 1.5 * 1.5));
+    Vec3d pHoriz = p - upLZ * dot(p, upLZ);
+    double vClose = g.horizDist > 1.0 ? -dot(u, norm(pHoriz)) : g.hSpeed;
+    double dNeed = (g.hSpeed * g.hSpeed) / (2.0 * aHoriz);
+
+    if (g.horizDist <= 55.0 && g.altGround <= 130.0) {
+        double vzDes = -clampd(0.35 * std::sqrt(std::max(g.altGround, 0.0)), 0.5, 7.5);
+        Vec3d uH = u - up * dot(u, up);
+        Vec3d aLat = -(uH * 0.65 + pHoriz * 0.09);
+        double maxLat = 0.27 * std::max(gLocal, 0.5);
+        if (len(aLat) > maxLat) aLat = norm(aLat) * maxLat;
+        Vec3d aCmd = up * std::max(0.05, gLocal + (vzDes - dot(u, up)) / 1.6) + aLat;
+        g.mode = BaseMode::Terminal;
+        g.tBurn = W.t;
+        g.burn = norm(aCmd) * std::max(len(u), 0.5);
+        g.dv = len(u);
+        g.throttleRec = clampd(len(aCmd) / aAvail, 0.0, 1.0);
+        g.tTouchdown = g.altGround / std::max(-vzDes, 0.5);
+        g.message = tr("Keep SAS Burn engaged and modulate throttle near the recommended level for a gentle touchdown.");
+    } else if (g.horizDist > dNeed * 1.10 + 2500.0 && g.altGround > 2500.0 && vClose > 5.0) {
+        double dtBrake = (g.horizDist - dNeed) / std::max(vClose, 10.0);
+        g.mode = BaseMode::CoastDescent;
+        g.tBurn = W.t + dtBrake;
+        g.dv = len(vs);
+        g.burn = len(vs) > 0.1 ? -vs : up;
+        g.tTouchdown = dtBrake + g.hSpeed / std::max(aHoriz, 1.0);
+        g.message = tr("Coast toward the base with SAS Burn armed; ignite engines when the braking countdown reaches zero.");
+    } else {
+        double hGate = clampd(0.075 * g.horizDist, 35.0, 650.0);
+        Vec3d pDes = upLZ * hGate;
+        Vec3d uDes = -upLZ * 2.0;
+        double aUse = 0.75 * aAvail;
+        double T = std::max({len(u) / std::max(aUse, 1.0), std::sqrt(4.0 * len(pDes - p) / std::max(aUse, 1.0)), 2.5});
+        Vec3d aCmd = (pDes - p - u * T) * (6.0 / (T * T)) - (uDes - u) * (2.0 / T) - gVec;
+        if (g.altGround < std::max(800.0, 0.12 * g.horizDist)) {
+            double vFloor = gLocal + std::max(0.0, (-3.0 - g.vSpeed) * 0.6);
+            double curUp = dot(aCmd, up);
+            if (curUp < vFloor) aCmd += up * (vFloor - curUp);
+        }
+        g.mode = BaseMode::Braking;
+        g.tBurn = W.t;
+        g.burn = norm(aCmd) * std::max(len(u), 0.5);
+        g.dv = len(u);
+        g.throttleRec = clampd(len(aCmd) / aAvail, 0.0, 1.0);
+        g.tTouchdown = T;
+        g.message = tr("Steer along SAS Burn and match the recommended throttle to brake into the landing zone.");
+    }
+    return g;
 }
 
 } // namespace navg

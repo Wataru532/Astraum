@@ -4453,6 +4453,84 @@ bool achTestStep(App& app) {
         check(ok && eng >= 0 && eng2 >= 0 && W.activeVessel()->comps[eng2].engOff == 0x1E, "the engine selection is saved");
         flightDebugEngines(false, -1);
         flightOnEnter(app);
+        // Per-body base launch achievements (v1.3.0-beta.5)
+        {
+            W.newGame(Settings{});
+            int mars = W.U.find("Mars"), earth = W.U.find("Earth");
+            auto hasAch = [&](const std::string& id) {
+                for (const ach::Def& d : ach::list(W.U))
+                    if (d.id == id) return true;
+                return false;
+            };
+            check(hasAch("base_liftoff:Mars") && hasAch("base_orbit:Mars") && hasAch("base_earth:Mars") && hasAch("base_liftoff:Moon") &&
+                      !hasAch("base_liftoff:Earth") && !hasAch("base_liftoff:Jupiter") && !hasAch("base_liftoff:Sun"),
+                  "base launch achievements exist only for base-allowed Solar System bodies");
+
+            Design bd;
+            bd.name = "Ares Base";
+            bd.stack.push_back(makeInst(CATALOG.find("probe_s")));
+            for (const char* id : {"hab_module", "isru_plant", "surface_power"}) bd.stack.push_back(makeInst(CATALOG.find(id)));
+            Craft bCraft = craftFromDesign(bd);
+            W.launchAircraft(bCraft, mars);
+            int bIdx = buildBase(W, W.active, "Ares Pad");
+            check(bIdx == 0 && baseStatus(W.bases[0]).hasPad, "test Mars base has launch pad");
+            W.settings.launchBase = W.bases[0].id;
+            Craft rCraft = craftFromDesign(builtinTemplates()[0]);
+            int vi = W.launch(rCraft);
+            Vessel& rv = W.vessels[vi];
+            int rvId = rv.id;
+            check(!rv.earthLaunch && rv.baseLaunchedFrom == (1ull << mars) && rv.countsForRecords(),
+                  "base-launched vessel sets baseLaunchedFrom and countsForRecords");
+            W.checkAchievements();
+            check(!W.achievements.count("base_liftoff:Mars") && !W.achievements.count("liftoff") &&
+                      !W.achievements.count("visit:Mars") && !W.achievements.count("land:Mars"),
+                  "sitting on base pad awards no achievements");
+
+            // Climb > 1.5 km above Mars ground
+            rv.landed = false;
+            rv.r = rv.r + norm(rv.r) * 1600.0;
+            W.checkAchievements();
+            check(W.achievements.count("base_liftoff:Mars") && !W.achievements.count("liftoff") &&
+                      !W.achievements.count("visit:Mars"),
+                  "climbing 1 km from Mars base awards base_liftoff:Mars only");
+
+            // Low circular orbit around Mars (above atmTop)
+            double rOrb = W.U.bodies[mars].radius + std::max(W.U.bodies[mars].atmTop + 120e3, 250e3);
+            rv.r = norm(rv.r) * rOrb;
+            rv.v = norm(anyPerp(rv.r)) * std::sqrt(W.U.bodies[mars].GM / rOrb);
+            W.checkAchievements();
+            check(W.achievements.count("base_orbit:Mars") && W.achievements.count("low:Mars"),
+                  "orbiting Mars after base launch awards base_orbit:Mars");
+
+            // Return and land on Earth
+            rv.ref = earth;
+            rv.landed = true;
+            rv.r = norm(rv.r) * (W.U.bodies[earth].radius + W.groundHeight(earth, norm(rv.r)));
+            rv.v = {};
+            W.checkAchievements();
+            check(W.achievements.count("base_earth:Mars") && !W.achievements.count("return:Mars"),
+                  "landing on Earth from Mars base awards base_earth:Mars without return:Mars");
+
+            // Deploying beside base via launchAircraft sets no baseLaunchedFrom
+            int ri = W.launchAircraft(craftNamed("Mars Rover"), mars);
+            check(W.vessels[ri].baseLaunchedFrom == 0 && !W.vessels[ri].countsForRecords(),
+                  "craft deployed beside base do not count for base launch records");
+
+            // Save + load preserves baseLaunchedFrom and base_* achievements
+            std::string bp = T.dir + "\\ach_base.sfs";
+            bool savedOk = writeFileAtomic(bp, W.serialize());
+            World bw;
+            bool loadedOk = savedOk && loadWorld(bw, bp);
+            const Vessel* lrv = loadedOk ? [&]() -> const Vessel* {
+                for (const Vessel& o : bw.vessels)
+                    if (o.id == rvId) return &o;
+                return nullptr;
+            }() : nullptr;
+            check(loadedOk && lrv && lrv->baseLaunchedFrom == (1ull << mars) &&
+                      bw.achievements.count("base_liftoff:Mars") && bw.achievements.count("base_orbit:Mars") &&
+                      bw.achievements.count("base_earth:Mars"),
+                  "save + load keeps baseLaunchedFrom and base launch achievements");
+        }
         std::fprintf(T.log, "ach: %s\n", bad == 0 ? "achievements and engine selection -> ok" : "FAIL");
         return false;
     }
@@ -5185,6 +5263,10 @@ bool baseTestStep(App& app) {
         flightDebugView(2.2, 0.32, 60, Vec3d{});
         return true;
     }
+    if (T.frames == 3) {
+        shot("48b_build_button.png");
+        return true;
+    }
     if (T.frames == 4) {
         flightDebugBuildDialog(app, true);
         return true;
@@ -5221,6 +5303,85 @@ bool baseTestStep(App& app) {
             std::fprintf(T.log, "basetest:   CoM %.2f m above the ground, %d contacts\n", len(av->landPos) - g, (int)av->contacts.size());
         }
         check(!W.launchBaseIds().empty(), "the base is a launch site");
+        // CAD PK::Module: makeComponent -> craftToText/craftFromText -> planBase
+        {
+            Craft cadCraft;
+            cadCraft.name = "CAD Outpost";
+            Component core = makeComponent(Func::Command, CATALOG.find("probe_s"));
+            Component hab = makeComponent(Func::Structure, CATALOG.find("hab_module"));
+            hab.pos.z = -core.dims.z * 0.5 - hab.dims.z * 0.5;
+            Component pwr = makeComponent(Func::Structure, CATALOG.find("surface_power"));
+            pwr.pos.z = hab.pos.z - hab.dims.z * 0.5 - pwr.dims.z * 0.5;
+            cadCraft.comps = {core, hab, pwr};
+            Craft cadRT;
+            bool rt = craftFromText(cadRT, craftToText(cadCraft));
+            int prevN = (int)W.vessels.size(), prevAct = W.active;
+            int ci = rt ? W.launchAircraft(cadRT, mars) : -1;
+            BasePlan cpl = ci >= 0 ? planBase(W, ci) : BasePlan{};
+            check(rt && cadRT.comps.size() == 3 && cadRT.comps[1].def >= 0 &&
+                      CATALOG.defs[cadRT.comps[1].def].baseModule == (int)ModuleKind::Habitat &&
+                      cpl.ok && cpl.modules.size() == 2,
+                  "CAD base modules serialize and planBase unpacks them");
+            if ((int)W.vessels.size() > prevN) W.vessels.resize(prevN);
+            W.active = prevAct;
+        }
+        // Surface base landing navigation: LandedNear, PlaneAlign, Deorbit, Braking, Terminal
+        if (baseIdx >= 0 && W.activeVessel()) {
+            const SurfaceBase& sb = W.bases[baseIdx];
+            Vessel* lav = W.activeVessel();
+            lav->targetBase = sb.id;
+            navg::BaseGuidance bg0 = navg::computeBase(W, *lav, sb);
+            Vec3d td = W.targetDirection(*lav, SAS::Target);
+            check(bg0.mode == navg::BaseMode::LandedNear && len(td) > 0.99, "landed near base: BaseMode::LandedNear and targetDirection");
+            lav->targetBase = -1;
+
+            const Body& mb = W.U.bodies[mars];
+            Vec3d uLZ = navg::baseLandingDir(W, sb);
+            Mat3d Rb = W.U.bodyRot(mars, W.t);
+            Vec3d upLZ = norm(Rb * uLZ);
+            double R = mb.radius;
+            double rOrb = R + std::max(mb.atmTop + 120e3, 250e3);
+            double vCirc = std::sqrt(mb.GM / rOrb);
+
+            Vessel orb;
+            orb.id = 9999; orb.ref = mars; orb.landed = false;
+            orb.comps = lav->comps; orb.phys = lav->phys; orb.stage = lav->stage;
+
+            // Inclined circular orbit -> PlaneAlign
+            Vec3d Hinc = norm(upLZ * std::sin(25 * DEG) + norm(anyPerp(upLZ)) * std::cos(25 * DEG));
+            orb.r = norm(cross(Hinc, upLZ)) * rOrb;
+            orb.v = norm(cross(Hinc, orb.r)) * vCirc;
+            navg::BaseGuidance bgPlane = navg::computeBase(W, orb, sb);
+            check(bgPlane.mode == navg::BaseMode::PlaneAlign && bgPlane.dv > 1.5 && len(bgPlane.burn) > 1.5,
+                  "inclined orbit triggers BaseMode::PlaneAlign");
+
+            // Coplanar circular orbit (aligned with predicted rotated LZ) -> Deorbit
+            double tFallEst = PI * std::sqrt(std::pow(0.5 * (rOrb + R), 3) / mb.GM);
+            Vec3d uPred = norm(W.U.bodyRot(mars, W.t + tFallEst) * uLZ);
+            Vec3d Hco = norm(cross(-uPred, anyPerp(uPred)));
+            orb.r = -uPred * rOrb;
+            orb.v = norm(cross(Hco, orb.r)) * vCirc;
+            navg::BaseGuidance bgDeo = navg::computeBase(W, orb, sb);
+            check(bgDeo.mode == navg::BaseMode::Deorbit && bgDeo.dv > 5.0 && bgDeo.tBurn >= W.t,
+                  "coplanar orbit triggers BaseMode::Deorbit");
+
+            // Powered braking approach -> Braking + predicted touchdown
+            Vec3d east = norm(anyPerp(upLZ));
+            double hLZ = W.groundHeight(mars, uLZ);
+            Vec3d pLZ = upLZ * (R + hLZ);
+            orb.r = norm(pLZ + east * 1500.0 + upLZ * 600.0) * (R + hLZ + 600.0);
+            orb.v = cross(W.U.angVel(mars), orb.r) - east * 80.0 - upLZ * 25.0;
+            navg::BaseGuidance bgBrk = navg::computeBase(W, orb, sb);
+            check(bgBrk.mode == navg::BaseMode::Braking && bgBrk.throttleRec > 0 && bgBrk.predValid,
+                  "approach triggers BaseMode::Braking with predicted touchdown");
+
+            // Terminal hover -> Terminal
+            orb.r = norm(pLZ + east * 15.0) * (R + hLZ + 40.0);
+            orb.v = cross(W.U.angVel(mars), orb.r) - east * 2.0 - upLZ * 4.0;
+            navg::BaseGuidance bgTerm = navg::computeBase(W, orb, sb);
+            check(bgTerm.mode == navg::BaseMode::Terminal && bgTerm.throttleRec > 0,
+                  "final hover triggers BaseMode::Terminal");
+        }
         flightDebugView(2.2, 0.42, 320, Vec3d{-40, 50, 0});
         return true;
     }
@@ -5285,11 +5446,17 @@ bool baseTestStep(App& app) {
         double climb = v ? len(v->r) - r0 : 0;
         std::fprintf(T.log, "basetest: after 20 s of thrust: %.0f m higher, destroyed %d\n", climb, v ? (int)v->destroyed : 1);
         check(v && !v->destroyed && climb > 500, "the rocket lifts off from Mars");
+        if (v && baseIdx >= 0) v->targetBase = W.bases[baseIdx].id;
         flightDebugView(1.9, 0.10, 120, Vec3d{});
+        return true;
+    }
+    if (T.frames == 26) {
+        shot("54b_base_nav.png");
         return true;
     }
     if (T.frames == 28) {
         shot("55_base_liftoff.png");
+        int rktId = W.activeVessel() ? W.activeVessel()->id : -1;
         // with the base, Mars is a start world: a rover stands beside the base
         {
             std::vector<int> d = W.deployBodies();
@@ -5309,9 +5476,15 @@ bool baseTestStep(App& app) {
         int launchBase = W.settings.launchBase;
         World w2;
         bool ok = loadWorld(w2, path);
+        const Vessel* rkt2 = ok ? [&]() -> const Vessel* {
+            for (const Vessel& o : w2.vessels)
+                if (o.id == rktId) return &o;
+            return nullptr;
+        }() : nullptr;
         check(ok && w2.bases.size() == 1 && w2.bases[0].modules.size() == nMod && w2.bases[0].name == "Jezero Station" &&
-                  w2.settings.launchBase == launchBase,
-              "save / load keeps the base");
+                  w2.settings.launchBase == launchBase && rkt2 && rkt2->targetBase == W.bases[baseIdx].id &&
+                  rkt2->baseLaunchedFrom == (1ull << mars),
+              "save / load keeps the base, targetBase, and baseLaunchedFrom");
         // a save from before the rename (its first line still the old tag) loads as well
         {
             std::string old = txt;
@@ -8235,6 +8408,8 @@ bool autotestStep(App& app) {
         if (T.frames == 22) cadDebugSet(1, 0);
         if (T.frames == 40) shot("13_cad_selected.png");
         if (T.frames == 42) cadDebugSet(-1, 1);
+        if (T.frames == 45) { cadDebugSet(-1, 0); cadDebugPalette(5); }
+        if (T.frames == 50) { shot("13b_cad_base_palette.png"); cadDebugPalette(0); cadDebugSet(-1, 1); }
         if (T.frames == 60) {
             shot("14_cad_analysis.png");
             app.lastLaunched = app.craft;

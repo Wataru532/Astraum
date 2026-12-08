@@ -1598,6 +1598,9 @@ Component makeComponent(Func f, int def) {
         } else if (d && d->kind == PK::NoseCone) {
             c.shape = Shape::Cylinder; c.dims = {d->diam * 0.5, 0.0, 1.5 * d->diam};
             c.color = d->color; c.material = 0;
+        } else if (d && d->kind == PK::Module) {
+            c.shape = Shape::Cylinder; c.dims = {d->diam * 0.5, d->diam * 0.5, d->length};
+            c.color = d->color; c.material = 0; c.hollow = true; c.massOverride = d->dryMass;
         }
         break;
     case Func::Tank: c.shape = Shape::Cylinder; c.dims = {1.25, 1.25, 4}; c.wall = 0.004; c.prop = Prop::Kerolox; c.color = propColor(c.prop); break;
