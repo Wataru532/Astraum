@@ -1203,7 +1203,9 @@ void drawTooltip() {
     Vector2 sz = measure(tipText, 15);
     Rectangle r{m.x + 16, m.y + 18, sz.x + 20, sz.y + 12};
     if (r.x + r.width > SW()) r.x = SW() - r.width - 4;
+    if (r.x < 4) r.x = 4;
     if (r.y + r.height > SH()) r.y = m.y - r.height - 6;
+    if (r.y < 4) r.y = 4;
     DrawRectangleRounded(r, 0.3f, 6, Color{30, 38, 52, 245});
     DrawRectangleRoundedLinesEx(r, 0.3f, 6, 1.0f, col::line);
     text(tipText, r.x + 10, r.y + 6, 15, col::text);

@@ -9,6 +9,8 @@
 enum class Prop { None = 0, Kerolox, Hydrolox, Methalox, Hypergolic, LH2, Xenon, Solid, Monoprop, JetFuel, COUNT };
 constexpr int PROP_N = (int)Prop::COUNT;
 const char* propName(Prop p);
+const char* propShortName(Prop p); // compact label for tight HUD rows
+const char* propDesc(Prop p);      // tooltip description for HUD hover
 double propDensity(Prop p);   // bulk density of the propellant mix [kg/m^3]
 double tankDryFraction(Prop p);
 Rgba8 propColor(Prop p);

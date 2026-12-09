@@ -23,6 +23,34 @@ const char* propName(Prop p) {
     default: return "None";
     }
 }
+const char* propShortName(Prop p) {
+    switch (p) {
+    case Prop::Kerolox: return "Kerolox";
+    case Prop::Hydrolox: return "Hydrolox";
+    case Prop::Methalox: return "Methalox";
+    case Prop::Hypergolic: return "Hypergolic";
+    case Prop::LH2: return "Liquid Hydrogen";
+    case Prop::Xenon: return "Xenon";
+    case Prop::Solid: return "Solid propellant";
+    case Prop::Monoprop: return "Monopropellant";
+    case Prop::JetFuel: return "Jet fuel";
+    default: return "None";
+    }
+}
+const char* propDesc(Prop p) {
+    switch (p) {
+    case Prop::Kerolox: return "Kerolox (LOX/RP-1) — Dense booster propellant";
+    case Prop::Hydrolox: return "Hydrolox (LOX/LH2) — High-efficiency cryogenic propellant";
+    case Prop::Methalox: return "Methalox (LOX/CH4) — Balanced cryogenic propellant";
+    case Prop::Hypergolic: return "Hypergolic (NTO/MMH) — Storable orbital & lander propellant";
+    case Prop::LH2: return "Liquid Hydrogen (LH2) — Nuclear thermal & air-breathing fuel";
+    case Prop::Xenon: return "Xenon (Xe) — Electric ion & Hall thruster propellant";
+    case Prop::Solid: return "Solid propellant (APCP) — High-thrust booster fuel (cannot throttle down)";
+    case Prop::Monoprop: return "Monopropellant (N2H4) — Hydrazine for RCS attitude & translation thrusters";
+    case Prop::JetFuel: return "Jet fuel (Jet-A) — Kerosene fuel for air-breathing jet engines";
+    default: return "";
+    }
+}
 double propDensity(Prop p) {
     switch (p) {
     case Prop::Kerolox: return 1030;    // O/F 2.56

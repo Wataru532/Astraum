@@ -3095,24 +3095,32 @@ void drawHUD(App& app, Vessel& av) {
         float y = lr.y + 12;
         text("STAGE RESOURCES", lr.x + 16, y, 13, col::dim, true);
         y += 24;
+        auto propRow = [&](Prop pr, const std::string& val, float frac, Color barCol) {
+            Rectangle row{lr.x + 10, y - 3, lr.width - 20, 32};
+            bool hov = !inputBlocked() && !layerOccluded() && CheckCollisionPointRec(GetMousePosition(), row);
+            if (hov) {
+                DrawRectangleRounded(row, 0.25f, 6, Color{38, 47, 64, 110});
+                const char* desc = propDesc(pr);
+                if (desc && *desc) tooltip(desc);
+            }
+            float valW = measure(val, 13).x;
+            float maxLabelW = std::max(40.0f, lr.width - 32.0f - valW - 10.0f);
+            textRaw(fit(propShortName(pr), maxLabelW, 13), lr.x + 16, y, 13, hov ? col::accent : col::text);
+            textR(val, lr.x + lr.width - 16, y, 13, col::dim);
+            bar({lr.x + 16, y + 19, lr.width - 32, 7}, frac, barCol);
+            y += 38;
+        };
         for (int p = 1; p < PROP_N; p++) {
             if (cap[p] <= 0) continue;
-            text(propName((Prop)p), lr.x + 16, y, 13, col::text);
-            textR(W.settings.infiniteFuel ? "infinite" : massStr(amt[p]), lr.x + lr.width - 16, y, 13, col::dim);
-            bar({lr.x + 16, y + 19, lr.width - 32, 7}, W.settings.infiniteFuel ? 1.f : (float)(amt[p] / cap[p]), col::accent);
-            y += 38;
+            propRow((Prop)p, W.settings.infiniteFuel ? "infinite" : massStr(amt[p]),
+                    W.settings.infiniteFuel ? 1.f : (float)(amt[p] / cap[p]), col::accent);
         }
         if (srbCap > 0) {
-            text("Solid propellant", lr.x + 16, y, 13, col::text);
-            textR(massStr(srbAmt), lr.x + lr.width - 16, y, 13, col::dim);
-            bar({lr.x + 16, y + 19, lr.width - 32, 7}, (float)(srbAmt / srbCap), col::warn);
-            y += 38;
+            propRow(Prop::Solid, massStr(srbAmt), (float)(srbAmt / srbCap), col::warn);
         }
         if (av.monoCap > 0) {
-            text("Monopropellant (RCS)", lr.x + 16, y, 13, col::text);
-            textR(W.settings.infiniteFuel ? "infinite" : massStr(av.monoAmt), lr.x + lr.width - 16, y, 13, col::dim);
-            bar({lr.x + 16, y + 19, lr.width - 32, 7}, W.settings.infiniteFuel ? 1.f : (float)(av.monoAmt / av.monoCap), Color{214, 200, 150, 255});
-            y += 38;
+            propRow(Prop::Monoprop, W.settings.infiniteFuel ? "infinite" : massStr(av.monoAmt),
+                    W.settings.infiniteFuel ? 1.f : (float)(av.monoAmt / av.monoCap), Color{214, 200, 150, 255});
         }
         if (hasRcs) {
             // RCS energy source: hydrazine, battery (electric mode) or automatic
