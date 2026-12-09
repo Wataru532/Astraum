@@ -1,4 +1,5 @@
 #include "features.hpp"
+#include <cmath>
 
 namespace features {
 namespace {
@@ -89,6 +90,34 @@ const Feature F[] = {
 const Feature* all(int& count) {
     count = (int)(sizeof F / sizeof F[0]);
     return F;
+}
+
+const Feature* get(int index) {
+    int n = 0;
+    const Feature* f = all(n);
+    return (index >= 0 && index < n) ? &f[index] : nullptr;
+}
+
+Vec3d dir(const Feature& f) {
+    double la = f.lat * DEG, lo = f.lon * DEG;
+    return {std::cos(la) * std::cos(lo), std::cos(la) * std::sin(lo), std::sin(la)};
+}
+
+const char* kindName(Kind k) {
+    switch (k) {
+    case Mons: return "Mountain";
+    case Range: return "Mountain range";
+    case Crater: return "Crater";
+    case Basin: return "Basin";
+    case Mare: return "Mare";
+    case Planitia: return "Plain";
+    case Valley: return "Valley";
+    case Plateau: return "Plateau";
+    case Region: return "Region";
+    case Site: return "Landing site";
+    case Ice: return "Ice sheet";
+    default: return "Landmark";
+    }
 }
 
 } // namespace features

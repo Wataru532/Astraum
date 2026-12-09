@@ -69,12 +69,12 @@ bool nearestPorts(const World& W, const Vessel& a, const Vessel& t, int& ia, int
 void invalidate();
 void shutdown();
 
-// ---- Surface base landing navigation
+// ---- Surface base & named landmark navigation
 // Safe, levelled landing zone beside a surface base (east, north of the base centre [m])
 constexpr double BASE_LAND_X = -120.0, BASE_LAND_Y = 160.0;
 Vec3d baseLandingDir(const World& W, const SurfaceBase& b);
 
-enum class BaseMode { None, EnRouteBody, PlaneAlign, Deorbit, CoastDescent, Braking, Terminal, LandedNear, LandedFar };
+enum class BaseMode { None, EnRouteBody, PlaneAlign, Deorbit, CoastDescent, Braking, Terminal, AirCruise, LandedNear, LandedFar };
 
 struct BaseGuidance {
     BaseMode mode = BaseMode::None;
@@ -84,6 +84,7 @@ struct BaseGuidance {
     double planeOffDeg = 0;
     double distBase = 0, horizDist = 0, altGround = 0;
     double hSpeed = 0, vSpeed = 0, bearingDeg = 0;
+    double closingSpeed = 0, eta = -1;
     double throttleRec = 0, tTouchdown = -1;
     bool predValid = false;
     Vec3d predDirBF;
@@ -91,5 +92,6 @@ struct BaseGuidance {
 };
 
 BaseGuidance computeBase(const World& W, const Vessel& a, const SurfaceBase& b);
+BaseGuidance computeFeature(const World& W, const Vessel& a, int featureIndex);
 
 } // namespace navg

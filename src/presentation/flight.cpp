@@ -219,7 +219,8 @@ void updateDustParticles(World& W, const Vessel& av, float dt, bool paused) {
     }
 }
 bool achOpen = false;     // the achievements of this map
-bool navOpen = true;      // the navigation panel (rendezvous / docking / base landing guidance)
+enum { L_VESSEL = 100, L_WARP, L_ORBIT, L_RESOURCES, L_STAGES, L_TARGET, L_NAVBALL, L_NAV, L_ENGINES };
+bool navOpen = true;      // the navigation panel (rendezvous / docking / base & landmark guidance)
 navg::BaseGuidance g_baseNav;
 float g_navBottom = 0;    // its lower edge this frame (the engine panel goes below it)
 float g_navPanelRight = 0; // the right edge of the navball panel this frame (the help text starts beyond it)
@@ -227,19 +228,22 @@ int hyperSel = -1;
 void vesselPickHover(int i, const Vessel& v, Vector2 p, float rad); // (switching vessels, below)
 void openVesselMenu(const Vessel& v, Vector2 p);
 void openBaseMenu(const SurfaceBase& b, Vector2 p);
+void openFeatureMenu(int featureIndex, Vector2 p);
 const SurfaceBase* baseTargetOf(const World& W, const Vessel& a);
+const features::Feature* featureTargetOf(const World& W, const Vessel& a, int& outBody);
 bool carriesModules(const Vessel& v);
 extern int g_dbgMenuItem;
 
 // ---- names of the surface features (with the labels on): every body seen large enough; a feature is shown
 // when it is on the side facing the camera and big enough on the screen, the larger ones first, none on top
 // of another. `project` maps a position (frame of body `frameBody`) to the screen
-void featureLabels(World& W, int frameBody, const Vec3d& camPos, double pxPerRad, const std::function<bool(const Vec3d&, Vector2&)>& project) {
+void featureLabels(World& W, int frameBody, const Vec3d& camPos, double pxPerRad, const std::function<bool(const Vec3d&, Vector2&)>& project,
+                   Vessel* av = nullptr, bool interactive = false) {
     const Universe& U = W.U;
     const auto& S = W.states;
     int nf = 0;
     const features::Feature* F = features::all(nf);
-    struct L { Vector2 p; float size; int k; };
+    struct L { Vector2 p; float size; int k; bool isNav; };
     std::vector<L> cand;
     int lastBody = -1;
     double R = 0, bodyPx = 0;
@@ -249,6 +253,7 @@ void featureLabels(World& W, int frameBody, const Vec3d& camPos, double pxPerRad
         const features::Feature& f = F[k];
         int body = U.find(f.body);
         if (body < 0) continue;
+        bool isNav = av && av->targetFeature == k;
         if (body != lastBody) {
             lastBody = body;
             R = U.bodies[body].radius;
@@ -257,14 +262,13 @@ void featureLabels(World& W, int frameBody, const Vec3d& camPos, double pxPerRad
             double d = std::max(len(bc - camPos), R * 1.0001);
             bodyPx = R / d * pxPerRad;
         }
-        if (bodyPx < 90) continue; // (the body is small on the screen)
-        double la = f.lat * DEG, lo = f.lon * DEG;
-        Vec3d dirB{std::cos(la) * std::cos(lo), std::cos(la) * std::sin(lo), std::sin(la)};
+        if (!isNav && bodyPx < 90) continue; // (the body is small on the screen)
+        Vec3d dirB = features::dir(f);
         Vec3d nW = rot * dirB;
         double h = terrain::map(body) ? terrain::height(body, dirB) : 0.0;
         Vec3d pos = bc + nW * (R + h), rel = pos - camPos;
         double dist = len(rel);
-        if (dist < 1500 || dot(nW, rel) > -0.02 * dist) continue; // under the camera / on the far side
+        if ((!isNav && dist < 1500) || (dist > 150 && dot(nW, rel) > -0.02 * dist)) continue; // under the camera / on the far side
         if (body != frameBody) {
             // hidden behind the body the camera is at (Mars' names seen through Phobos)
             const Body& fb = U.bodies[frameBody];
@@ -272,32 +276,44 @@ void featureLabels(World& W, int frameBody, const Vec3d& camPos, double pxPerRad
             double tt = dot(oc, dvec);
             if (!fb.isStar && tt > 0 && tt < dist && len(oc - dvec * tt) < fb.radius) continue;
         }
-        float size = (float)(f.radiusKm * 1000 / dist * pxPerRad);
-        if (size < 7 || f.radiusKm * 1000 < dist * 0.0008) continue; // too small to point at
+        float size = (float)(f.radiusKm * 1000 / std::max(dist, 1.0) * pxPerRad);
+        if (!isNav && (size < 7 || f.radiusKm * 1000 < dist * 0.0008)) continue; // too small to point at
         Vector2 sp;
         if (!project(pos, sp)) continue;
-        cand.push_back({sp, size, k});
+        cand.push_back({sp, size, k, isNav});
     }
-    std::sort(cand.begin(), cand.end(), [](const L& a, const L& b) { return a.size > b.size; });
+    std::sort(cand.begin(), cand.end(), [](const L& a, const L& b) {
+        if (a.isNav != b.isNav) return a.isNav;
+        return a.size > b.size;
+    });
+    Vector2 mouse = GetMousePosition();
     std::vector<Vector2> placed;
     for (const L& c : cand) {
         bool clash = false;
-        for (const Vector2& q : placed)
-            if (std::fabs(q.x - c.p.x) < 90 && std::fabs(q.y - c.p.y) < 20) clash = true;
-        if (clash || placed.size() >= 24) continue;
+        if (!c.isNav) {
+            for (const Vector2& q : placed)
+                if (std::fabs(q.x - c.p.x) < 90 && std::fabs(q.y - c.p.y) < 20) clash = true;
+        }
+        if (clash || (!c.isNav && placed.size() >= 24)) continue;
         placed.push_back(c.p);
         const features::Feature& f = F[c.k];
-        Color col = f.kind == features::Mons || f.kind == features::Range || f.kind == features::Plateau ? Color{255, 214, 160, 230}
-                    : f.kind == features::Site                                                          ? Color{150, 240, 180, 230}
-                    : f.kind == features::Ice                                                           ? Color{220, 240, 255, 230}
-                                                                                                        : Color{170, 210, 255, 230};
+        Color baseCol = f.kind == features::Mons || f.kind == features::Range || f.kind == features::Plateau ? Color{255, 214, 160, 230}
+                        : f.kind == features::Site                                                          ? Color{150, 240, 180, 230}
+                        : f.kind == features::Ice                                                           ? Color{220, 240, 255, 230}
+                                                                                                            : Color{170, 210, 255, 230};
+        Color col = c.isNav ? Color{236, 120, 180, 255} : baseCol;
+        std::string name = tr(f.name);
+        Vector2 m = measure(name, 13, c.isNav);
+        Rectangle hit{c.p.x - 7, c.p.y - 10, m.x + 26, 20};
+        bool hov = interactive && !mouseOverUI() && CheckCollisionPointRec(mouse, hit);
+        DrawRectangleRounded({c.p.x + 8, c.p.y - 9, m.x + 10, 18}, 0.4f, 6, hov ? Color{24, 34, 48, 225} : Color{8, 12, 18, 150});
+        if (c.isNav || hov)
+            DrawRectangleRoundedLinesEx({c.p.x + 8, c.p.y - 9, m.x + 10, 18}, 0.4f, 6, 1.2f, c.isNav ? Color{236, 72, 153, 255} : col::accent);
         if (f.kind == features::Mons || f.kind == features::Range) DrawTriangleLines({c.p.x, c.p.y - 5}, {c.p.x - 5, c.p.y + 4}, {c.p.x + 5, c.p.y + 4}, col);
         else if (f.kind == features::Site) DrawCircleV(c.p, 3, col);
         else DrawCircleLinesV(c.p, 5, col);
-        std::string name = tr(f.name);
-        Vector2 m = measure(name, 13);
-        DrawRectangleRounded({c.p.x + 8, c.p.y - 9, m.x + 10, 18}, 0.4f, 6, Color{8, 12, 18, 150});
-        text(name, c.p.x + 13, c.p.y - 8, 13, col);
+        textRaw(name, c.p.x + 13, c.p.y - 8, 13, hov && !c.isNav ? col::text : col, c.isNav);
+        if (hov && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) openFeatureMenu(c.k, c.p);
     }
 }
 // surface bases: their names on the ground (flight view and map), a dome icon beside each
@@ -1260,9 +1276,20 @@ void renderFlight(App& app, Vessel& av) {
     gfx::shadowReceive(shMapR > 0);
     drawScene(false);
     gfx::shadowReceive(false);
-    if (av.targetBase > 0 && !W.hyper.active) {
+    if (!W.hyper.active) {
+        Vec3d uLZ;
+        bool hasLZ = false;
         if (const SurfaceBase* sb = baseTargetOf(W, av); sb && sb->body == ref) {
-            Vec3d uLZ = navg::baseLandingDir(W, *sb);
+            uLZ = navg::baseLandingDir(W, *sb);
+            hasLZ = true;
+        } else {
+            int fb = -1;
+            if (const features::Feature* ft = featureTargetOf(W, av, fb); ft && fb == ref) {
+                uLZ = features::dir(*ft);
+                hasLZ = true;
+            }
+        }
+        if (hasLZ) {
             double hLZ = terrain::height(ref, uLZ);
             Mat3d Rb = U.bodyRot(ref, W.t);
             Vec3d lzRel = Rb * (uLZ * (rb.radius + hLZ + 0.35)) - camRel;
@@ -1387,30 +1414,47 @@ void renderFlight(App& app, Vessel& av) {
             return true;
         };
         bool allowLabelClick = !W.hyper.active && !(pauseOpen || hyperOpen || vesselsOpen || basesOpen || buildOpen || achOpen || controlsOpen || app.settingsOpen);
-        featureLabels(W, ref, camRel, pxPerRad, proj);
+        featureLabels(W, ref, camRel, pxPerRad, proj, &av, allowLabelClick);
         baseLabels(W, ref, camRel, pxPerRad, proj, &av, allowLabelClick);
     }
-    // 2D landing zone reticle for targeted surface base
-    if (const SurfaceBase* sb = baseTargetOf(W, av); sb && sb->body == ref && !W.hyper.active) {
-        gfx::begin3D(cam, 1, 1e5);
-        Camera3D c3 = gfx::current();
-        gfx::end3D();
-        Vec3d uLZ = navg::baseLandingDir(W, *sb);
-        Vec3d nW = U.bodyRot(ref, W.t) * uLZ;
-        Vec3d pos = nW * (rb.radius + terrain::height(ref, uLZ) + 1.5), rel = pos - camRel;
-        double d = len(rel);
-        if (d > 1.0 && dot(rel / d, cam.fwd) > 0.15 && (d < 2500.0 || dot(nW, rel) < -0.02 * d)) {
-            Vector2 sp = gfx::project(toF(rel / d * 1000.0), c3);
-            Color lc{56, 189, 248, 245};
-            DrawLineEx({sp.x, sp.y - 10}, {sp.x + 10, sp.y}, 1.8f, lc);
-            DrawLineEx({sp.x + 10, sp.y}, {sp.x, sp.y + 10}, 1.8f, lc);
-            DrawLineEx({sp.x, sp.y + 10}, {sp.x - 10, sp.y}, 1.8f, lc);
-            DrawLineEx({sp.x - 10, sp.y}, {sp.x, sp.y - 10}, 1.8f, lc);
-            DrawCircleV(sp, 2.5f, lc);
-            std::string lbl = tr("LZ") + "  ·  " + (d < 10000 ? fmt("%.0f m", d) : formatDist(d));
-            Vector2 lm = measure(lbl, 12, true);
-            DrawRectangleRounded({sp.x + 13, sp.y - 10, lm.x + 12, 20}, 0.4f, 6, Color{8, 14, 22, 185});
-            text(lbl, sp.x + 19, sp.y - 8, 12, lc, true);
+    // 2D landing zone / landmark reticle for targeted surface base or named feature
+    if (!W.hyper.active) {
+        Vec3d uLZ;
+        std::string retName;
+        Color lc{56, 189, 248, 245};
+        bool hasRet = false;
+        if (const SurfaceBase* sb = baseTargetOf(W, av); sb && sb->body == ref) {
+            uLZ = navg::baseLandingDir(W, *sb);
+            retName = tr("LZ");
+            hasRet = true;
+        } else {
+            int fb = -1;
+            if (const features::Feature* ft = featureTargetOf(W, av, fb); ft && fb == ref) {
+                uLZ = features::dir(*ft);
+                retName = tr(ft->name);
+                lc = Color{236, 120, 180, 245};
+                hasRet = true;
+            }
+        }
+        if (hasRet) {
+            gfx::begin3D(cam, 1, 1e5);
+            Camera3D c3 = gfx::current();
+            gfx::end3D();
+            Vec3d nW = U.bodyRot(ref, W.t) * uLZ;
+            Vec3d pos = nW * (rb.radius + terrain::height(ref, uLZ) + 1.5), rel = pos - camRel;
+            double d = len(rel);
+            if (d > 1.0 && dot(rel / d, cam.fwd) > 0.15 && (d < 2500.0 || dot(nW, rel) < -0.02 * d)) {
+                Vector2 sp = gfx::project(toF(rel / d * 1000.0), c3);
+                DrawLineEx({sp.x, sp.y - 10}, {sp.x + 10, sp.y}, 1.8f, lc);
+                DrawLineEx({sp.x + 10, sp.y}, {sp.x, sp.y + 10}, 1.8f, lc);
+                DrawLineEx({sp.x, sp.y + 10}, {sp.x - 10, sp.y}, 1.8f, lc);
+                DrawLineEx({sp.x - 10, sp.y}, {sp.x, sp.y - 10}, 1.8f, lc);
+                DrawCircleV(sp, 2.5f, lc);
+                std::string lbl = retName + "  ·  " + (d < 10000 ? fmt("%.0f m", d) : formatDist(d));
+                Vector2 lm = measureRaw(lbl, 12, true);
+                DrawRectangleRounded({sp.x + 13, sp.y - 10, lm.x + 12, 20}, 0.4f, 6, Color{8, 14, 22, 185});
+                textRaw(lbl, sp.x + 19, sp.y - 8, 12, lc, true);
+            }
         }
     }
     gputime::mark("labels");
@@ -1569,6 +1613,7 @@ void vesselMenu(App& app) {
     } else if (item("Navigate", Icon::Target, tg, av && !av->destroyed)) {
         av->targetVessel = v.id;
         av->targetBase = -1;
+        av->targetFeature = -1;
         navOpen = true;
         W.toast(trf("Navigating to {0}", v.name), {236, 120, 180, 255});
         menuVessel = -1;
@@ -1595,19 +1640,37 @@ void vesselMenu(App& app) {
     vmenuFrame++;
 }
 
-// ------------------------------------------------------------------ surface base context menu (click a base label)
+// ------------------------------------------------------------------ surface base & named landmark context menus
 int menuBase = -1;
 Vector2 baseMenuAt{};
 int bmenuFrame = 0;
+int menuFeature = -1;
+Vector2 featureMenuAt{};
+int fmenuFrame = 0;
 const SurfaceBase* baseTargetOf(const World& W, const Vessel& a) {
     if (a.targetBase <= 0) return nullptr;
     int bi = findBase(W, a.targetBase);
     return bi >= 0 ? &W.bases[bi] : nullptr;
 }
+const features::Feature* featureTargetOf(const World& W, const Vessel& a, int& outBody) {
+    outBody = -1;
+    if (a.targetFeature < 0) return nullptr;
+    const features::Feature* f = features::get(a.targetFeature);
+    if (!f) return nullptr;
+    outBody = W.U.find(f->body);
+    return outBody >= 0 ? f : nullptr;
+}
 void openBaseMenu(const SurfaceBase& b, Vector2 p) {
     menuBase = b.id;
+    menuFeature = -1;
     baseMenuAt = p;
     bmenuFrame = 0;
+}
+void openFeatureMenu(int featureIndex, Vector2 p) {
+    menuFeature = featureIndex;
+    menuBase = -1;
+    featureMenuAt = p;
+    fmenuFrame = 0;
 }
 void baseMenu(App& app) {
     if (menuBase < 0) return;
@@ -1640,6 +1703,7 @@ void baseMenu(App& app) {
         av->targetBase = isNav ? -1 : b.id;
         if (!isNav) {
             av->targetVessel = -1;
+            av->targetFeature = -1;
             navOpen = true;
             W.toast(trf("Navigating to {0}", b.name), {236, 120, 180, 255});
         }
@@ -1661,6 +1725,57 @@ void baseMenu(App& app) {
         !CheckCollisionPointRec(m, r))
         menuBase = -1;
     bmenuFrame++;
+}
+void featureMenu(App& app) {
+    if (menuFeature < 0) return;
+    World& W = app.world;
+    const features::Feature* f = features::get(menuFeature);
+    int fb = f ? W.U.find(f->body) : -1;
+    if (!f || fb < 0 || pauseOpen || hyperOpen || vesselsOpen || basesOpen || buildOpen || achOpen || controlsOpen || app.settingsOpen || W.hyper.active) {
+        menuFeature = -1;
+        return;
+    }
+    Vessel* av = W.activeVessel();
+    bool isNav = av && av->targetFeature == menuFeature;
+    int nItems = 1 + (mapMode ? 1 : 0);
+    float w = 264, ih = 36;
+    Rectangle r{featureMenuAt.x + 16, featureMenuAt.y - 24, w, 78 + nItems * (ih + 4) + 6};
+    r.x = std::clamp(r.x, 8.f, ui::SW() - w - 8);
+    r.y = std::clamp(r.y, 8.f, ui::SH() - r.height - 8);
+    panel(r, Color{16, 21, 30, 248}, 10);
+    std::string fname = tr(f->name);
+    textRaw(fitRaw(fname, w - 24, 15, true), r.x + 12, r.y + 10, 15, col::text, true);
+    text(fit(tr(W.U.bodies[fb].name) + "  ·  " + tr(features::kindName(f->kind)), w - 24, 12), r.x + 12, r.y + 33, 12, col::dim);
+    char cb[64];
+    std::snprintf(cb, sizeof cb, "%.2f°%c, %.2f°%c", std::fabs(f->lat), f->lat >= 0 ? 'N' : 'S', std::fabs(f->lon), f->lon >= 0 ? 'E' : 'W');
+    textRaw(cb, r.x + 12, r.y + 51, 11, col::faint);
+    float y = r.y + 74;
+    auto item = [&](const std::string& label, Icon ic, bool active, bool enabled, Color ac = col::accent) {
+        bool res = button({r.x + 8, y, w - 16, ih}, label, active, enabled, ic, ac);
+        y += ih + 4;
+        return res;
+    };
+    if (item(isNav ? "Stop navigating" : "Navigate", Icon::Target, isNav, av && !av->destroyed)) {
+        av->targetFeature = isNav ? -1 : menuFeature;
+        if (!isNav) {
+            av->targetVessel = -1;
+            av->targetBase = -1;
+            navOpen = true;
+            ui::layerRaise(L_NAV);
+            W.toast(trf("Navigating to {0}", fname), {236, 120, 180, 255});
+        }
+        menuFeature = -1;
+    } else if (mapMode && item("Focus", Icon::Eye, false, true)) {
+        mapFocus = fb;
+        selBody = fb;
+        setMapDist(W.U.bodies[fb].radius * 4);
+        menuFeature = -1;
+    }
+    Vector2 m = GetMousePosition();
+    if (menuFeature >= 0 && fmenuFrame > 0 && (IsMouseButtonPressed(MOUSE_BUTTON_LEFT) || IsMouseButtonPressed(MOUSE_BUTTON_RIGHT)) &&
+        !CheckCollisionPointRec(m, r))
+        menuFeature = -1;
+    fmenuFrame++;
 }
 
 // ------------------------------------------------------------------ achievements: banner and list
@@ -2118,18 +2233,28 @@ void renderMap(App& app, Vessel* av) {
     }
     if (showLabels) {
         double pxm = ui::SH() * 0.5 / std::tan(m.cam.fovy * 0.5 * DEG);
-        featureLabels(W, anchor, m.camRel, pxm, [&](const Vec3d& pos, Vector2& out) { return mapProject(m, pos, out); });
         bool allowLabelClick = !W.hyper.active && !(pauseOpen || hyperOpen || vesselsOpen || basesOpen || buildOpen || achOpen || controlsOpen || app.settingsOpen);
+        featureLabels(W, anchor, m.camRel, pxm, [&](const Vec3d& pos, Vector2& out) { return mapProject(m, pos, out); }, av, allowLabelClick);
         baseLabels(W, anchor, m.camRel, pxm, [&](const Vec3d& pos, Vector2& out) { return mapProject(m, pos, out); }, av, allowLabelClick);
     }
-    if (av && av->targetBase > 0) {
+    if (av && (av->targetBase > 0 || av->targetFeature >= 0)) {
+        int tb = -1;
+        Vec3d tDir;
+        bool hasT = false;
         if (const SurfaceBase* sb = baseTargetOf(W, *av); sb && sb->body >= 0 && sb->body < U.count()) {
-            Vec3d bDir = baseCentreDir(*sb);
-            Vec3d bPos = U.relPos(S, sb->body, anchor) + U.bodyRot(sb->body, W.t) * (bDir * (U.bodies[sb->body].radius + terrain::height(sb->body, bDir)));
+            tb = sb->body;
+            tDir = baseCentreDir(*sb);
+            hasT = true;
+        } else if (const features::Feature* ft = featureTargetOf(W, *av, tb); ft && tb >= 0 && tb < U.count()) {
+            tDir = features::dir(*ft);
+            hasT = true;
+        }
+        if (hasT) {
+            Vec3d bPos = U.relPos(S, tb, anchor) + U.bodyRot(tb, W.t) * (tDir * (U.bodies[tb].radius + terrain::height(tb, tDir)));
             Vector2 bp;
             if (mapProject(m, bPos, bp)) DrawCircleLinesV(bp, 11.f, Color{236, 72, 153, 255});
-            if (g_baseNav.predValid && av->ref == sb->body) {
-                Vec3d hPos = U.relPos(S, sb->body, anchor) + U.bodyRot(sb->body, W.t) * (g_baseNav.predDirBF * (U.bodies[sb->body].radius + terrain::height(sb->body, g_baseNav.predDirBF)));
+            if (g_baseNav.predValid && av->ref == tb) {
+                Vec3d hPos = U.relPos(S, tb, anchor) + U.bodyRot(tb, W.t) * (g_baseNav.predDirBF * (U.bodies[tb].radius + terrain::height(tb, g_baseNav.predDirBF)));
                 Vector2 hp;
                 if (mapProject(m, hPos, hp)) {
                     Color oc{251, 146, 60, 240};
@@ -2436,6 +2561,15 @@ void updateNav(App& app) {
         a->navBurn = g_baseNav.burn;
         return;
     }
+    {
+        int fb = -1;
+        if (featureTargetOf(W, *a, fb) && !a->destroyed && !W.hyper.active) {
+            g_missionTarget = -1;
+            g_baseNav = navg::computeFeature(W, *a, a->targetFeature);
+            a->navBurn = g_baseNav.burn;
+            return;
+        }
+    }
     a->navBurn = {};
     // a target body: the mission guidance from the pad to an orbit around it (SAS "Burn" follows its burns)
     if (!a->destroyed && !W.hyper.active && a->target >= 0) {
@@ -2567,9 +2701,13 @@ void navPanel(App& app, Vessel& av) {
 void baseNavPanel(App& app, Vessel& av) {
     World& W = app.world;
     const SurfaceBase* sb = baseTargetOf(W, av);
+    int targetBody = sb ? sb->body : -1;
+    const features::Feature* ft = sb ? nullptr : featureTargetOf(W, av, targetBody);
     using navg::BaseMode;
     const navg::BaseGuidance& g = g_baseNav;
-    if (!navOpen || !sb || g.mode == BaseMode::None) return;
+    if (!navOpen || (!sb && !ft) || targetBody < 0 || g.mode == BaseMode::None) return;
+    std::string targetLabel = sb ? sb->name : tr(ft->name);
+    const char* headerKey = sb ? "BASE LANDING" : "LANDMARK NAV";
     float SW = ui::SW();
     Rectangle r{SW - 704, 282, 340, 0};
     float w = r.width - 32;
@@ -2625,7 +2763,7 @@ void baseNavPanel(App& app, Vessel& av) {
                 btns |= B_BURN;
                 if (dt > 90) { btns |= B_WARP_BURN; warpToTime = m.tBurn - 60; }
             } else {
-                title = trf("Destination base: {0} ({1})", sb->name, tr(W.U.bodies[sb->body].name));
+                title = trf(sb ? "Destination base: {0} ({1})" : "Destination: {0} ({1})", targetLabel, tr(W.U.bodies[targetBody].name));
             }
             kv("Distance", formatDist(g.distBase));
         } else if (m.phase == mission::Phase::Arrival) {
@@ -2642,7 +2780,7 @@ void baseNavPanel(App& app, Vessel& av) {
             kv("Distance", formatDist(g.distBase));
         } else if (m.phase == mission::Phase::Transfer) {
             if (m.encounter) {
-                title = trf("Encounter with {0} in {1}", tr(W.U.bodies[m.goal >= 0 ? m.goal : sb->body].name), formatTime(m.tEncounter - now));
+                title = trf("Encounter with {0} in {1}", tr(W.U.bodies[m.goal >= 0 ? m.goal : targetBody].name), formatTime(m.tEncounter - now));
                 kv("Periapsis there", m.encPe < 0 ? tr("IMPACT") : formatDist(m.encPe), m.impact ? col::warn : col::good);
                 if (m.tEncounter - now > 120) { btns |= B_WARP_ENC; warpToTime = m.tEncounter + 30; }
             } else if (m.tBurn >= 0) {
@@ -2656,7 +2794,7 @@ void baseNavPanel(App& app, Vessel& av) {
             }
             kv("Distance", formatDist(g.distBase));
         } else {
-            title = trf("Destination base: {0} ({1})", sb->name, tr(W.U.bodies[sb->body].name));
+            title = trf(sb ? "Destination base: {0} ({1})" : "Destination: {0} ({1})", targetLabel, tr(W.U.bodies[targetBody].name));
             kv("Distance", formatDist(g.distBase));
         }
         break;
@@ -2685,7 +2823,7 @@ void baseNavPanel(App& app, Vessel& av) {
     }
     case BaseMode::CoastDescent: {
         double dt = std::max(0.0, g.tBurn - now);
-        title = trf("Descending toward {0}", sb->name);
+        title = trf("Descending toward {0}", targetLabel);
         kv("Braking burn", dt > 1 ? trf("in {0}", formatTime(dt)) : tr("Burn now"), dt <= 10 ? burnC : col::text);
         kv("Horizontal distance", g.horizDist < 10000 ? fmt("%.0f m", g.horizDist) : formatDist(g.horizDist));
         kv("Height above ground", formatDist(g.altGround));
@@ -2716,14 +2854,25 @@ void baseNavPanel(App& app, Vessel& av) {
         btns |= B_BURN;
         break;
     }
+    case BaseMode::AirCruise: {
+        title = trf("Heading {0} toward {1}", fmt("%03.0f°", g.bearingDeg), targetLabel);
+        titleC = col::accent;
+        kv("Horizontal distance", g.horizDist < 10000 ? fmt("%.0f m", g.horizDist) : formatDist(g.horizDist));
+        kv("Bearing", fmt("%03.0f°", g.bearingDeg), col::accent);
+        kv("Height above ground", g.altGround < 10000 ? fmt("%.0f m", g.altGround) : formatDist(g.altGround));
+        kv("Surface speed", formatSpeed(g.hSpeed));
+        kv("Closing speed", fmt("%+.1f m/s", g.closingSpeed), g.closingSpeed > 1.0 ? col::good : col::dim);
+        if (g.eta > 0 && g.eta < 1e7) kv("ETA", formatTime(g.eta));
+        break;
+    }
     case BaseMode::LandedNear: {
-        title = trf("Arrived near {0}", sb->name);
+        title = trf("Arrived near {0}", targetLabel);
         titleC = col::good;
-        kv("Distance", fmt("%.0f m", g.distBase), col::good);
+        kv("Distance", g.distBase < 10000 ? fmt("%.0f m", g.distBase) : formatDist(g.distBase), col::good);
         break;
     }
     case BaseMode::LandedFar: {
-        title = trf("Landed on {0}", tr(W.U.bodies[sb->body].name));
+        title = trf("Landed on {0}", tr(W.U.bodies[targetBody].name));
         kv("Distance", formatDist(g.distBase));
         kv("Bearing", fmt("%.0f°", g.bearingDeg));
         break;
@@ -2752,11 +2901,11 @@ void baseNavPanel(App& app, Vessel& av) {
                (needIgnite ? 21 : 0) + (needLegs ? 21 : 0) + 10;
     panel(r);
     float y = r.y + 12;
-    text("BASE LANDING", r.x + 16, y, 13, col::dim, true);
-    std::string headerTarget = sb->name + " (" + tr(W.U.bodies[sb->body].name) + ")";
+    text(headerKey, r.x + 16, y, 13, col::dim, true);
+    std::string headerTarget = targetLabel + " (" + tr(W.U.bodies[targetBody].name) + ")";
     ensureGlyphs(headerTarget);
     std::string sbn = fitRaw(headerTarget, r.width - 178, 13, true);
-    textRaw(sbn, r.x + r.width - 50 - measure(sbn, 13, true).x, y, 13, col::accent, true);
+    textRaw(sbn, r.x + r.width - 50 - measureRaw(sbn, 13, true).x, y, 13, col::accent, true);
     if (iconButton({r.x + r.width - 42, r.y + 6, 30, 28}, Icon::Close)) {
         navOpen = false;
         return;
@@ -3000,7 +3149,6 @@ void drawHUD(App& app, Vessel& av) {
 
     // every panel is a layer: a click brings the one under the mouse to the front (the engine selection over the
     // navball, the navigation panel over the stages...), and what it covers ignores the mouse
-    enum { L_VESSEL = 100, L_WARP, L_ORBIT, L_RESOURCES, L_STAGES, L_TARGET, L_NAVBALL, L_NAV, L_ENGINES };
     // ---------- right: staging
     Rectangle sr{SW - 352, 282, 340, 0};
     std::vector<int> stagesLeft = vesselStages(av);
@@ -3220,6 +3368,8 @@ void drawHUD(App& app, Vessel& av) {
             for (const Vessel& o : W.vessels)
                 if (o.id == av.targetVessel && !o.destroyed && o.ref == av.ref) tv = &o;
             const SurfaceBase* sb = tv ? nullptr : baseTargetOf(W, av);
+            int fb = -1;
+            const features::Feature* ft = (tv || sb) ? nullptr : featureTargetOf(W, av, fb);
             std::vector<int> docked;
             for (int i = 0; i < (int)av.comps.size(); i++) {
                 if (av.comps[i].func != Func::Docking || av.comps[i].dockedTo == 0) continue;
@@ -3230,10 +3380,11 @@ void drawHUD(App& app, Vessel& av) {
                 docked.push_back(i);
             }
             int nd = std::min((int)docked.size(), 4);
-            int sbRows = sb ? (sb->body == av.ref ? 4 : 2) : 0;
-            if ((tv || sb || nd > 0) && !(mapMode && selBody >= 0)) {
+            int surfBody = sb ? sb->body : fb;
+            int sbRows = (sb || ft) ? (surfBody == av.ref ? 4 : 2) : 0;
+            if ((tv || sb || ft || nd > 0) && !(mapMode && selBody >= 0)) {
                 Rectangle tp{sr.x, sr.y + sr.height + 10, sr.width, 0};
-                tp.height = 14 + (tv ? 26 + 4 * 20 : 0) + (sb ? 26 + sbRows * 20 + 6 : 0) + (nd > 0 ? 26 + nd * 38 : 0);
+                tp.height = 14 + (tv ? 26 + 4 * 20 : 0) + ((sb || ft) ? 26 + sbRows * 20 + 6 : 0) + (nd > 0 ? 26 + nd * 38 : 0);
                 panel(tp);
                 float y = tp.y + 12;
                 if (tv) {
@@ -3277,26 +3428,28 @@ void drawHUD(App& app, Vessel& av) {
                     textR(best < 1e29 ? (best < 1000 ? fmt("%.2f m", best) : formatDist(best)) + "  ·  " + fmt("%.0f°", ang) : std::string("-"), tp.x + tp.width - 16, y, 13,
                           best < 2 && ang < 12 ? col::good : col::text, true);
                     y += 26;
-                } else if (sb) {
+                } else if (sb || ft) {
                     text("TARGET", tp.x + 16, y, 13, col::dim, true);
-                    ensureGlyphs(sb->name);
-                    std::string sbn = fitRaw(sb->name, tp.width - 172, 13, true);
-                    textRaw(sbn, tp.x + tp.width - 86 - measure(sbn, 13, true).x, y, 13, col::accent, true);
+                    std::string tname = sb ? sb->name : tr(ft->name);
+                    ensureGlyphs(tname);
+                    std::string sbn = fitRaw(tname, tp.width - 172, 13, true);
+                    textRaw(sbn, tp.x + tp.width - 86 - measureRaw(sbn, 13, true).x, y, 13, col::accent, true);
                     if (iconButton({tp.x + tp.width - 78, y - 6, 32, 26}, Icon::Target, navOpen, "Navigation")) {
                         navOpen = !navOpen;
                         if (navOpen) ui::layerRaise(L_NAV);
                     }
                     if (iconButton({tp.x + tp.width - 42, y - 6, 30, 26}, Icon::Close, false, "Stop navigating")) {
-                        av.targetBase = -1;
+                        if (sb) av.targetBase = -1;
+                        else av.targetFeature = -1;
                     }
                     y += 26;
                     text("Body", tp.x + 16, y, 13, col::dim);
-                    textR(tr(W.U.bodies[sb->body].name), tp.x + tp.width - 16, y, 13, col::text, true);
+                    textR(tr(W.U.bodies[surfBody].name), tp.x + tp.width - 16, y, 13, col::text, true);
                     y += 20;
                     text("Distance", tp.x + 16, y, 13, col::dim);
                     textR(g_baseNav.distBase < 10000 ? fmt("%.1f m", g_baseNav.distBase) : formatDist(g_baseNav.distBase), tp.x + tp.width - 16, y, 13, col::text, true);
                     y += 20;
-                    if (sb->body == av.ref) {
+                    if (surfBody == av.ref) {
                         text("Horizontal distance", tp.x + 16, y, 13, col::dim);
                         textR(g_baseNav.horizDist < 10000 ? fmt("%.1f m", g_baseNav.horizDist) : formatDist(g_baseNav.horizDist), tp.x + tp.width - 16, y, 13, col::text, true);
                         y += 20;
@@ -3373,7 +3526,7 @@ void drawHUD(App& app, Vessel& av) {
             navMarker(nc, nbR, av.q, norm(nrm), 2, Color{192, 132, 252, 255});
             navMarker(nc, nbR, av.q, norm(cross(av.v, nrm)), 3, Color{34, 211, 238, 255});
         }
-        if (av.target >= 0 || av.targetVessel >= 0 || av.targetBase > 0) {
+        if (av.target >= 0 || av.targetVessel >= 0 || av.targetBase > 0 || av.targetFeature >= 0) {
             Vec3d td = W.targetDirection(av, SAS::Target);
             navMarker(nc, nbR, av.q, td, 4, Color{236, 72, 153, 255});
         }
@@ -3458,7 +3611,8 @@ void drawHUD(App& app, Vessel& av) {
     auto layNav = [&]() {
         navPanel(app, av);
         if (!navTargetOf(W, av)) {
-            if (baseTargetOf(W, av)) baseNavPanel(app, av);
+            int fb = -1;
+            if (baseTargetOf(W, av) || featureTargetOf(W, av, fb)) baseNavPanel(app, av);
             else missionPanel(app, av);
         }
     };
@@ -3514,52 +3668,109 @@ void bodyListPanel(App& app, Vessel* av) {
     endScroll();
 }
 
+int bodyInfoTab = 0;
+int bodyInfoPrev = -1;
 void bodyInfoPanel(App& app, Vessel* av) {
     if (selBody < 0) return;
     World& W = app.world;
     const Universe& U = W.U;
     const Body& b = U.bodies[selBody];
+    if (selBody != bodyInfoPrev) {
+        bodyInfoPrev = selBody;
+        bodyInfoTab = 0;
+    }
+    int nf = 0;
+    const features::Feature* F = features::all(nf);
+    std::vector<int> bodyFeats;
+    for (int k = 0; k < nf; k++)
+        if (b.name == F[k].body) bodyFeats.push_back(k);
+    if (bodyFeats.empty()) bodyInfoTab = 0;
+
     float SW = ui::SW(), SH = ui::SH();
-    float h = std::min(460.0f, std::max(280.0f, SH - 290.0f));
+    float h = std::min(490.0f, std::max(300.0f, SH - 290.0f));
     Rectangle r{SW - 352, 278, 340, h};
     panel(r);
     text(b.name, r.x + 16, r.y + 12, 20, col::text, true);
     if (iconButton({r.x + r.width - 40, r.y + 10, 28, 28}, Icon::Close)) { selBody = -1; return; }
     text(b.parent >= 0 ? trf("{0}  ·  orbits {1}", tr(b.system), tr(U.bodies[b.parent].name)) : tr(b.system), r.x + 16, r.y + 40, 13, col::dim);
-    float y = r.y + 66;
-    auto kv = [&](const std::string& k, const std::string& v) {
-        text(k, r.x + 16, y, 14, col::dim);
-        textR(v, r.x + r.width - 16, y, 14, col::text, true);
-        y += 21;
-    };
-    kv("Radius", formatDist(b.radius));
-    kv("Mass", fmt("%.4g kg", b.GM / 6.674e-11));
-    kv("Surface gravity", fmt("%.3f m/s²", surfaceGravity(b)));
-    kv("Escape velocity", formatSpeed(std::sqrt(2 * b.GM / b.radius)));
-    if (b.parent >= 0) {
-        kv("Semi-major axis", formatDist(b.a));
-        kv("Orbital period", formatTime(TAU / b.n));
-        kv("SOI radius", formatDist(b.soi));
+    float y = r.y + 62;
+    if (!bodyFeats.empty()) {
+        float cw = (r.width - 38) * 0.5f;
+        if (chip({r.x + 16, y, cw, 24}, "Overview", bodyInfoTab == 0)) bodyInfoTab = 0;
+        if (chip({r.x + 22 + cw, y, cw, 24}, trf("Landmarks ({0})", std::to_string(bodyFeats.size())), bodyInfoTab == 1)) bodyInfoTab = 1;
+        y += 32;
+    } else {
+        y += 4;
     }
-    kv("Rotation period", formatTime(std::fabs(TAU / b.rotRate)));
-    if (b.atmTop > 0) kv("Surface pressure", fmt("%.3g kPa", b.atmP0 / 1000));
-    if (!b.isStar) {
-        OrbitBands ob = orbitBands(b);
-        kv("Low orbit", formatDist(ob.lowMin) + " - " + formatDist(ob.lowMax));
-        kv("High orbit", trf("above {0}", formatDist(ob.lowMax)));
-        if (ob.syncAlt > 0) kv("Synchronous orbit", formatDist(ob.syncAlt));
-    }
-    if (b.isStar) kv("Luminosity", trf("{0} x Sun", fmt("%.4g", b.luminosity / L_SUN)));
-    if (av) {
-        Vec3d d = U.relPos(W.states, selBody, av->ref) - av->r;
-        kv("Distance from vessel", formatDist(len(d)));
-    }
-    y = wrap(b.desc, r.x + 16, y + 4, r.width - 32, 13, Color{190, 200, 215, 255});
-    unsigned ex = W.explored.empty() ? 0 : W.explored[selBody];
-    y += 4;
-    text((ex & 4) ? "Explored: landed" : (ex & 2) ? "Explored: orbited" : (ex & 1) ? "Explored: visited" : "Explored: not yet", r.x + 16, y, 13,
-         ex ? col::good : col::faint);
     float by = r.y + r.height - 48;
+    if (bodyInfoTab == 0) {
+        auto kv = [&](const std::string& k, const std::string& v) {
+            text(k, r.x + 16, y, 14, col::dim);
+            textR(v, r.x + r.width - 16, y, 14, col::text, true);
+            y += 20;
+        };
+        kv("Radius", formatDist(b.radius));
+        kv("Mass", fmt("%.4g kg", b.GM / 6.674e-11));
+        kv("Surface gravity", fmt("%.3f m/s²", surfaceGravity(b)));
+        kv("Escape velocity", formatSpeed(std::sqrt(2 * b.GM / b.radius)));
+        if (b.parent >= 0) {
+            kv("Semi-major axis", formatDist(b.a));
+            kv("Orbital period", formatTime(TAU / b.n));
+            kv("SOI radius", formatDist(b.soi));
+        }
+        kv("Rotation period", formatTime(std::fabs(TAU / b.rotRate)));
+        if (b.atmTop > 0) kv("Surface pressure", fmt("%.3g kPa", b.atmP0 / 1000));
+        if (!b.isStar) {
+            OrbitBands ob = orbitBands(b);
+            kv("Low orbit", formatDist(ob.lowMin) + " - " + formatDist(ob.lowMax));
+            kv("High orbit", trf("above {0}", formatDist(ob.lowMax)));
+            if (ob.syncAlt > 0) kv("Synchronous orbit", formatDist(ob.syncAlt));
+        }
+        if (b.isStar) kv("Luminosity", trf("{0} x Sun", fmt("%.4g", b.luminosity / L_SUN)));
+        if (av) {
+            Vec3d d = U.relPos(W.states, selBody, av->ref) - av->r;
+            kv("Distance from vessel", formatDist(len(d)));
+        }
+        if (y + 34 < by) {
+            y = wrap(b.desc, r.x + 16, y + 2, r.width - 32, 12, Color{190, 200, 215, 255}, by - 22);
+        }
+        unsigned ex = W.explored.empty() ? 0 : W.explored[selBody];
+        if (y + 18 <= by)
+            text((ex & 4) ? "Explored: landed" : (ex & 2) ? "Explored: orbited" : (ex & 1) ? "Explored: visited" : "Explored: not yet", r.x + 16, y + 2, 13,
+                 ex ? col::good : col::faint);
+    } else {
+        Rectangle lr{r.x + 10, y, r.width - 20, std::max(60.0f, by - y - 10)};
+        float off = beginScroll(41, lr, bodyFeats.size() * 44.0f + 8);
+        float ly = lr.y - off;
+        for (int fk : bodyFeats) {
+            const features::Feature& f = F[fk];
+            bool isNav = av && av->targetFeature == fk;
+            if (ly + 42 >= lr.y && ly <= lr.y + lr.height) {
+                Rectangle row{lr.x, ly, lr.width - 8, 40};
+                DrawRectangleRounded(row, 0.25f, 6, isNav ? Color{44, 28, 46, 200} : Color{22, 28, 40, 175});
+                if (isNav) DrawRectangleRoundedLinesEx(row, 0.25f, 6, 1.0f, Color{236, 72, 153, 220});
+                std::string fname = tr(f.name);
+                float btnW = 92.0f;
+                textRaw(fitRaw(fname, row.width - btnW - 22, 13, true), row.x + 10, row.y + 5, 13, isNav ? Color{236, 120, 180, 255} : col::text, true);
+                char cb[64];
+                std::snprintf(cb, sizeof cb, "%.1f°%c, %.1f°%c", std::fabs(f.lat), f.lat >= 0 ? 'N' : 'S', std::fabs(f.lon), f.lon >= 0 ? 'E' : 'W');
+                std::string sub = tr(features::kindName(f.kind)) + "  ·  " + cb;
+                textRaw(fitRaw(sub, row.width - btnW - 22, 11), row.x + 10, row.y + 22, 11, col::dim);
+                if (av && button({row.x + row.width - btnW - 6, row.y + 5, btnW, 30}, isNav ? "Navigating" : "Navigate", isNav, !av->destroyed, Icon::Target)) {
+                    av->targetFeature = isNav ? -1 : fk;
+                    if (!isNav) {
+                        av->targetVessel = -1;
+                        av->targetBase = -1;
+                        navOpen = true;
+                        ui::layerRaise(L_NAV);
+                        W.toast(trf("Navigating to {0}", fname), {236, 120, 180, 255});
+                    }
+                }
+            }
+            ly += 44.0f;
+        }
+        endScroll();
+    }
     if (button({r.x + 16, by, 96, 34}, "Focus", false, true, Icon::Eye)) {
         mapFocus = selBody;
         setMapDist(b.radius * (b.isStar ? 30 : 6));
@@ -3887,6 +4098,7 @@ void basesModal(App& app) {
             av->targetBase = navTg ? -1 : b.id;
             if (!navTg) {
                 av->targetVessel = -1;
+                av->targetFeature = -1;
                 navOpen = true;
                 W.toast(trf("Navigating to {0}", b.name), {236, 120, 180, 255});
             }
@@ -4002,7 +4214,10 @@ void vesselsModal(App& app) {
             bool tg = actv->targetVessel == v.id;
             if (button({row.x + row.width - 332, row.y + 12, 116, 32}, tg ? "Targeted" : "Target", tg, true, Icon::Target)) {
                 actv->targetVessel = tg ? -1 : v.id;
-                if (!tg) actv->targetBase = -1;
+                if (!tg) {
+                    actv->targetBase = -1;
+                    actv->targetFeature = -1;
+                }
             }
         }
         if (button({row.x + row.width - 92, row.y + 12, 82, 32}, "Remove", false, true, Icon::Trash, col::bad)) del = i;
@@ -4795,6 +5010,7 @@ void flightFrame(App& app) {
     if (!av) return;
     vesselMenu(app);
     baseMenu(app);
+    featureMenu(app);
     achievementBanners(app);
 
     // destroyed overlay

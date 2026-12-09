@@ -101,6 +101,7 @@ struct Vessel {
     int target = -1;
     int targetVessel = -1;         // id of the vessel targeted for a rendezvous (-1: none)
     int targetBase = -1;           // id of the surface base targeted for landing navigation (-1: none)
+    int targetFeature = -1;        // index in features::all() targeted for surface navigation (-1: none)
     bool chuteDeployed = false, chuteCut = false, sailDeployed = false, legsDeployed = true;
     double chuteOpen = 0;          // canopy inflation 0..1
     bool destroyed = false;

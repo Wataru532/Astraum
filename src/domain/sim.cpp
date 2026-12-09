@@ -6,6 +6,7 @@
 #include "mission.hpp"
 #include "navguide.hpp"
 #include "base.hpp"
+#include "features.hpp"
 #include <algorithm>
 #include <functional>
 #include <cstdlib>
@@ -745,6 +746,24 @@ Vec3d World::targetDirection(const Vessel& v, SAS mode) const {
                     Vec3d d = U.relPos(states, sb.body, v.ref) - v.r;
                     if (len(d) < 1) return {};
                     return mode == SAS::Target ? norm(d) : -norm(d);
+                }
+            }
+        }
+        if (v.targetFeature >= 0) {
+            if (const features::Feature* ft = features::get(v.targetFeature)) {
+                int fb = U.find(ft->body);
+                if (fb >= 0 && fb < U.count()) {
+                    if (fb == v.ref) {
+                        Vec3d fDir = features::dir(*ft);
+                        Vec3d fW = U.bodyRot(fb, t) * (fDir * (U.bodies[fb].radius + groundHeight(fb, fDir)));
+                        Vec3d d = fW - v.r;
+                        if (len(d) < 0.1) return {};
+                        return mode == SAS::Target ? norm(d) : -norm(d);
+                    } else {
+                        Vec3d d = U.relPos(states, fb, v.ref) - v.r;
+                        if (len(d) < 1) return {};
+                        return mode == SAS::Target ? norm(d) : -norm(d);
+                    }
                 }
             }
         }
@@ -5174,7 +5193,7 @@ std::string World::serialize() const {
           << " " << v.q.w << " " << v.q.x << " " << v.q.y << " " << v.q.z << " " << v.w.x << " " << v.w.y << " " << v.w.z << "\n";
         f << "flags " << v.landed << " " << v.ignited << " " << v.chuteDeployed << " " << v.chuteCut << " " << v.sailDeployed << " "
           << v.legsDeployed << " " << (int)v.sas << " " << v.target << " " << v.throttle << " " << v.charge << " " << v.launchTime << " "
-          << v.solarDeployed << " " << v.rcs << " " << v.chuteOpen << " " << (int)v.rcsSource << " " << (int)v.debris << " " << v.targetVessel << " " << v.targetBase << "\n";
+          << v.solarDeployed << " " << v.rcs << " " << v.chuteOpen << " " << (int)v.rcsSource << " " << (int)v.debris << " " << v.targetVessel << " " << v.targetBase << " " << v.targetFeature << "\n";
         f << "land " << v.landPos.x << " " << v.landPos.y << " " << v.landPos.z << " " << v.landQ.w << " " << v.landQ.x << " " << v.landQ.y
           << " " << v.landQ.z << "\n";
         f << "view " << v.hidden << " " << v.showOrbit << "\n";
@@ -5340,9 +5359,14 @@ bool World::deserialize(const std::string& text) {
             if (ls >> rs) cur.rcsSource = (RcsSource)std::clamp(rs, 0, 2);
             int db = 0;
             if (ls >> db) cur.debris = db != 0;
-            int tv = -1, tb = -1;
+            int tv = -1, tb = -1, tf = -1;
             if (ls >> tv) cur.targetVessel = tv;
             if (ls >> tb) cur.targetBase = tb;
+            if (ls >> tf) {
+                int nf = 0;
+                features::all(nf);
+                cur.targetFeature = (tf >= 0 && tf < nf) ? tf : -1;
+            }
             cur.sas = (SAS)std::clamp(sas, 0, (int)SAS::COUNT - 1);
         } else if (key == "mech" && inVessel) {
             int fs = 0, bo = 0;

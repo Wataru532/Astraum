@@ -5,6 +5,7 @@
 // Sources: IAU / USGS Gazetteer of Planetary Nomenclature (planetarynames.wr.usgs.gov), west longitudes
 // converted to east.
 #pragma once
+#include "mathx.hpp"
 
 namespace features {
 
@@ -19,5 +20,8 @@ struct Feature {
 };
 
 const Feature* all(int& count);
+const Feature* get(int index);
+Vec3d dir(const Feature& f); // body-fixed unit direction of the feature's centre
+const char* kindName(Kind k); // English label for tr()
 
 } // namespace features

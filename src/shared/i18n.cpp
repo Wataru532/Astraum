@@ -2159,6 +2159,28 @@ const E TABLE[] = {
     {"Planning...", "計画中...", "Wird geplant..."},
     {"No bases yet", "まだ基地はありません", "Noch keine Basen"},
     {"No maps yet", "マップはまだありません", "Noch keine Karten"},
+    // Named surface landmark navigation (v1.3.0-beta.5)
+    {"LANDMARK NAV", "地点ナビゲーション", "ORT-NAVIGATION"},
+    {"Overview", "概要", "Übersicht"},
+    {"Landmarks ({0})", "地点 ({0})", "Orte ({0})"},
+    {"Destination: {0} ({1})", "目標地点: {0} ({1})", "Zielort: {0} ({1})"},
+    {"Heading {0} toward {1}", "方位 {0}  ·  {1} へ飛行中", "Kurs {0} Richtung {1}"},
+    {"Fly heading {0} toward {1}.", "方位 {0} で {1} へ向かってください。", "Kurs {0} Richtung {1} fliegen."},
+    {"Arrived at {0}.", "{0} に到着しました。", "An {0} angekommen."},
+    {"Closing speed", "接近速度", "Annäherung"},
+    {"ETA", "到着予想", "Ankunft (ETA)"},
+    {"Mountain", "山", "Berg"},
+    {"Mountain range", "山脈", "Gebirge"},
+    {"Crater", "クレーター", "Krater"},
+    {"Basin", "盆地", "Becken"},
+    {"Mare", "海", "Mare"},
+    {"Plain", "平原", "Ebene"},
+    {"Valley", "峡谷", "Tal"},
+    {"Plateau", "高原", "Plateau"},
+    {"Region", "地域", "Region"},
+    {"Landing site", "着陸地点", "Landeplatz"},
+    {"Ice sheet", "氷床", "Eisschild"},
+    {"Landmark", "地点", "Ort"},
 };
 // clang-format on
 

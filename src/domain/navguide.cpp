@@ -1,5 +1,6 @@
 #include "navguide.hpp"
 #include "base.hpp"
+#include "features.hpp"
 #include "i18n.hpp"
 #include "orbit.hpp"
 #include "sim.hpp"
@@ -459,28 +460,27 @@ Vec3d baseLandingDir(const World& W, const SurfaceBase& b) {
     return baseDir(b, R, BASE_LAND_X, BASE_LAND_Y);
 }
 
-BaseGuidance computeBase(const World& W, const Vessel& a, const SurfaceBase& b) {
+namespace {
+BaseGuidance computeSurfaceTarget(const World& W, const Vessel& a, int B, const Vec3d& uCenter, const Vec3d& uLZ,
+                                  const std::string& label, double arriveRadius, bool isBase) {
     BaseGuidance g;
     const Universe& U = W.U;
-    if (a.destroyed || b.body < 0 || b.body >= U.count()) return g;
-    if (a.ref != b.body) {
+    if (a.destroyed || B < 0 || B >= U.count()) return g;
+    if (a.ref != B) {
         g.mode = BaseMode::EnRouteBody;
-        g.transfer = mission::compute(W, a, b.body);
+        g.transfer = mission::compute(W, a, B);
         g.burn = g.transfer.burn;
         g.tBurn = g.transfer.tBurn;
         g.dv = g.transfer.dv;
-        g.distBase = len(U.relPos(W.states, b.body, a.ref) - a.r);
+        g.distBase = len(U.relPos(W.states, B, a.ref) - a.r);
         g.message = g.transfer.message.empty()
-                        ? trf("Follow mission guidance to reach {0}, then descend to {1}.", tr(U.bodies[b.body].name), b.name)
+                        ? trf("Follow mission guidance to reach {0}, then descend to {1}.", tr(U.bodies[B].name), label)
                         : tr(g.transfer.message);
         return g;
     }
 
-    int B = b.body;
     const Body& body = U.bodies[B];
     double R = body.radius;
-    Vec3d uBase = baseCentreDir(b);
-    Vec3d uLZ = baseLandingDir(W, b);
     double hLZ = W.groundHeight(B, uLZ), rLZ = R + hLZ;
     Mat3d Rb = U.bodyRot(B, W.t);
     Vec3d omega = U.angVel(B);
@@ -490,14 +490,15 @@ BaseGuidance computeBase(const World& W, const Vessel& a, const SurfaceBase& b) 
     Vec3d uV = norm(Rb.T() * a.r);
     double hV = W.groundHeight(B, uV);
     g.altGround = len(a.r) - (R + hV);
-    double distBaseCenter = std::acos(clampd(dot(uV, uBase), -1.0, 1.0)) * R;
+    double distCenter = std::acos(clampd(dot(uV, uCenter), -1.0, 1.0)) * R;
     g.horizDist = std::acos(clampd(dot(uV, uLZ), -1.0, 1.0)) * R;
     g.distBase = len(pLZ - a.r);
 
     Vec3d vs = W.surfaceVel(a);
     Vec3d up = norm(a.r);
     g.vSpeed = dot(vs, up);
-    g.hSpeed = len(vs - up * g.vSpeed);
+    Vec3d vsH = vs - up * g.vSpeed;
+    g.hSpeed = len(vsH);
 
     Vec3d pole = body.poleFrame.col(2) * (body.rotRate < 0 ? -1.0 : 1.0);
     Vec3d east = cross(pole, up);
@@ -506,19 +507,31 @@ BaseGuidance computeBase(const World& W, const Vessel& a, const SurfaceBase& b) 
     Vec3d north = cross(up, east);
     Vec3d toLZ = Rb * uLZ - up * dot(Rb * uLZ, up);
     if (len(toLZ) > 1e-9) {
-        double az = std::atan2(dot(toLZ, east), dot(toLZ, north)) / DEG;
+        Vec3d hDir = norm(toLZ);
+        double az = std::atan2(dot(hDir, east), dot(hDir, north)) / DEG;
         g.bearingDeg = az < 0 ? az + 360.0 : az;
+        g.closingSpeed = dot(vsH, hDir);
+        if (g.closingSpeed > 1.0) g.eta = g.horizDist / g.closingSpeed;
     }
 
-    if (a.landed) {
-        g.distBase = distBaseCenter;
-        if (distBaseCenter <= BASE_REACH) {
+    if (a.landed && !a.rolling) {
+        g.distBase = distCenter;
+        if (distCenter <= arriveRadius) {
             g.mode = BaseMode::LandedNear;
-            g.message = tr("Within base reach (3 km): ready to unload modules or transfer crew.");
+            g.message = isBase ? tr("Within base reach (3 km): ready to unload modules or transfer crew.")
+                               : trf("Arrived at {0}.", label);
         } else {
             g.mode = BaseMode::LandedFar;
-            g.message = trf("On surface  ·  {0} to {1}", formatDist(distBaseCenter), b.name);
+            g.message = trf("On surface  ·  {0} to {1}", formatDist(distCenter), label);
         }
+        return g;
+    }
+
+    // Atmospheric aircraft / rotorcraft / rolling surface craft: cruise navigation (bearing, distance, ETA)
+    if (a.rolling || ((a.isAircraft || a.rotorcraft) && body.atmTop > 0 && g.altGround < body.atmTop)) {
+        g.mode = BaseMode::AirCruise;
+        g.burn = len(pLZ - a.r) > 1.0 ? norm(pLZ - a.r) : Vec3d{};
+        g.message = trf("Fly heading {0} toward {1}.", std::to_string((int)std::lround(g.bearingDeg)) + "°", label);
         return g;
     }
 
@@ -713,6 +726,21 @@ BaseGuidance computeBase(const World& W, const Vessel& a, const SurfaceBase& b) 
         g.message = tr("Steer along SAS Burn and match the recommended throttle to brake into the landing zone.");
     }
     return g;
+}
+} // namespace
+
+BaseGuidance computeBase(const World& W, const Vessel& a, const SurfaceBase& b) {
+    return computeSurfaceTarget(W, a, b.body, baseCentreDir(b), baseLandingDir(W, b), b.name, BASE_REACH, true);
+}
+
+BaseGuidance computeFeature(const World& W, const Vessel& a, int featureIndex) {
+    const features::Feature* f = features::get(featureIndex);
+    if (!f) return {};
+    int body = W.U.find(f->body);
+    if (body < 0) return {};
+    Vec3d u = features::dir(*f);
+    double arriveR = clampd(f->radiusKm * 1000.0, 3000.0, 50000.0);
+    return computeSurfaceTarget(W, a, body, u, u, tr(f->name), arriveR, false);
 }
 
 } // namespace navg

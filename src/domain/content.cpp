@@ -146,6 +146,52 @@ void loftSurface(const Component& L, double zl, double thDeg, Vec3d& p, Vec3d& n
     n = norm(cross(dt, dz));
     if (dot(n, p - Vec3d{L.pos.x, L.pos.y, p.z}) < 0) n = n * -1.0;
 }
+// exact tail-cone axis centre at the aft end of an unrotated Shape::Loft fuselage
+Vec3d loftTailEnd(const Component& L) {
+    double yc = L.upsweep * 0.5 * (1.0 - std::clamp(L.tailR, 0.0, 1.0) * 0.5);
+    return {L.pos.x, L.pos.y + yc * 0.5 * L.dims.y, L.pos.z - 0.5 * L.dims.z};
+}
+// exact 3D point on a wing panel (matches render.cpp airfoilMesh): u in [0=root..1=tip], xc in [0=LE..1=TE],
+// zSign in [-1=lower surface, 0=mid-plane, +1=upper surface]
+Vec3d airfoilPoint(const Component& k, double u, double xc, double zSign = 0.0) {
+    double taper = std::clamp(k.taper, 0.1, 1.0);
+    double aspect = k.dims.x / std::max(k.dims.y, 1e-4);
+    double cr = 2.0 / (1.0 + taper), ct = taper * cr;
+    double tl = std::tan(std::clamp(k.sweep, -80.0, 80.0) * DEG) * aspect;
+    double num = 0.0, den = 0.0;
+    for (int i = 0; i < 64; i++) {
+        double uu = (i + 0.5) / 64.0, c = cr + (ct - cr) * uu;
+        num += c * (uu * tl + c * 0.5);
+        den += c;
+    }
+    double ys = -num / den;
+    int root = airfoilRoot(k);
+    double sx = root > 0 ? 0.5 - u : u - 0.5;
+    double c = cr + (ct - cr) * u;
+    double sy = u * tl + xc * c + ys;
+    double x = std::clamp(xc, 0.0, 1.0);
+    double thick = 5.0 * (0.2969 * std::sqrt(x) - 0.1260 * x - 0.3516 * x * x + 0.2843 * x * x * x - 0.1036 * x * x * x * x);
+    double sz = thick * c * zSign;
+    return k.pos + k.rot().toMat() * Vec3d{sx * k.dims.x, sy * k.dims.y, sz * k.dims.z};
+}
+// join a wingtip / winglet / sharklet seamlessly onto the parent panel's tip chord (zero gap or vertical offset)
+Component attachWingtip(Component tip, const Component& parent, double overlap = 0.08) {
+    Vec3d pTip = airfoilPoint(parent, 1.0, 0.5, 0.0);
+    Vec3d inDir = norm(airfoilPoint(parent, 0.95, 0.5, 0.0) - pTip);
+    tip.pos = pTip; // ensures airfoilRoot(tip) resolves on the same side as parent
+    tip.rootSide = airfoilRoot(tip);
+    Vec3d pRoot = airfoilPoint(tip, 0.0, 0.5, 0.0);
+    tip.pos = tip.pos + (pTip - pRoot) + inDir * overlap;
+    return tip;
+}
+// extend a landing gear strut top up to topY while preserving the exact wheel axle Y height
+void seatGearTop(Component& g, double topY) {
+    double axleY = g.pos.y - g.dims.z * 0.5;
+    if (topY > axleY + g.dims.z) {
+        g.dims.z = topY - axleY;
+        g.pos.y = 0.5 * (topY + axleY);
+    }
+}
 // seat a wing panel's root in the parts already placed: extend the panel inward along its leading and trailing
 // edges (its tip stays where it is) or, extend = false, move it inward whole, until its whole root chord lies
 // 3 cm inside them (no slit between the wing and the fuselage it is joined to)
@@ -607,18 +653,20 @@ std::vector<Craft> builtinCrafts() {
                                    0.04, 0.60, 0.25, 0, 1.0, 0.45, 24, red));
             c.comps.push_back(loft("Intake face", {0.42, 0.64, 0.06}, {side * 0.65, 0.02, 2.27}, {}, 0.3, 0.3, 1.0, 0, 1.0, 0.45, 1, dark));
             c.comps.push_back(box("Intake splitter plate", {0.025, 0.74, 0.48}, {side * 0.40, 0.02, 2.15}, 1, white));
-            {
-                Component wg = panel(side < 0 ? "Left wing" : "Right wing", {4.7, 1.78, 0.18}, 0.36, 26, {side * 2.35, -0.38, -0.12},
-                                     {-93, 0, side * 2.0}, 300, red);
-                wg.flap = 50;
-                c.comps.push_back(wg);
-            }
-            // Under-wing flap track canoes (2 per wing) + wingtip fairing & navigation light (+X is port/red, -X is starboard/green)
+            Component wg = panel(side < 0 ? "Left wing" : "Right wing", {4.7, 1.78, 0.18}, 0.36, 26, {side * 2.35, -0.38, -0.12},
+                                 {-93, 0, side * 2.0}, 300, red);
+            wg.flap = 50;
+            c.comps.push_back(wg);
+            // Under-wing flap track canoes (2 per wing) + wingtip navigation light seated cleanly on the wing
             for (int fc = 0; fc < 2; fc++) {
-                double fx = side * (1.75 + fc * 1.15), fz = -0.78 - fc * 0.45;
-                c.comps.push_back(loft("Flap track fairing", {0.14, 0.16, 0.95}, {fx, -0.49 + fc * 0.04, fz}, {}, 0.3, 0.5, 0.2, 0, 0.5, 0.2, 1, white));
+                double u = 0.36 + fc * 0.23;
+                Vec3d fp = airfoilPoint(wg, u, 0.84, -1.0);
+                c.comps.push_back(loft("Flap track fairing", {0.14, 0.16, 0.92}, {fp.x, fp.y - 0.04, fp.z - 0.10}, {}, 0.3, 0.5, 0.2, 0, 0.5, 0.2, 1, white));
             }
-            c.comps.push_back(ell("Wingtip nav light", {0.06, 0.05, 0.14}, {side * 4.72, -0.22, -1.28}, {}, 0.2, side > 0 ? navRed : navGrn));
+            {
+                Vec3d np = airfoilPoint(wg, 1.0, 0.32, 0.0);
+                c.comps.push_back(ell("Wingtip nav light", {0.055, 0.045, 0.14}, {np.x + side * 0.015, np.y, np.z}, {}, 0.2, side > 0 ? navRed : navGrn));
+            }
             c.comps.push_back(panel(side < 0 ? "Left tailplane" : "Right tailplane", {2.2, 0.95, 0.08}, 0.45, 30, {side * 1.1, 0.08, -4.75},
                                     {-90, 0, side * 10.0}, 40, white));
             // Twin ventral stability strakes under aft fuselage
@@ -879,9 +927,12 @@ std::vector<Craft> builtinCrafts() {
             cowlWhite{238, 241, 246, 255}, navRed{224, 34, 34, 255}, navGrn{34, 212, 84, 255}, frame{28, 34, 44, 255};
         Component fus = loft("B787 Fuselage", {5.77, 5.97, 62.8}, {0, 0, 0}, {}, 0.14, 0.25, 0.13, 0.50, 0.68, 0.06, 74000, white);
         c.comps.push_back(fus);
-        // Wing-to-body aerodynamic belly fairing & APU tail exhaust cone
+        // Wing-to-body aerodynamic belly fairing & APU tail exhaust cone seated at exact tail upsweep centre
         c.comps.push_back(loft("Belly fairing", {6.20, 1.55, 19.5}, {0, -2.55, 1.0}, {}, 0.28, 0.34, 0.25, 0, 0.7, 0.45, 2200, wingGrey));
-        c.comps.push_back(cyl("APU exhaust", 0.26, 0.40, 1.1, {0, 1.48, -31.5}, {}, 120, metal));
+        {
+            Vec3d te = loftTailEnd(fus);
+            c.comps.push_back(cyl("APU exhaust", 0.24, 0.36, 1.1, {te.x, te.y, te.z - 0.25}, {}, 120, metal));
+        }
         // Iconic 4-pane large Dreamliner cockpit windows seated cleanly on the curved nose loft
         {
             Vec3d p, n;
@@ -899,22 +950,29 @@ std::vector<Craft> builtinCrafts() {
         c.comps.push_back(ell("Lower beacon", {0.14, 0.14, 0.18}, {0, -3.32, 0.0}, {}, 2, navRed));
         // Swept supercritical main wings (377 m2), raked wingtips, flap track canoes, GEnx engines on pylons, tailplanes
         const std::vector<Component> body{fus};
+        double mainGearTopY = -1.75;
         for (int side = -1; side <= 1; side += 2) {
             Component wg = seatRoot(panel(side > 0 ? "Left wing" : "Right wing", {26.6, 7.05, 0.78}, 0.24, 32,
                                           {side * 15.8, -0.55, -1.8}, {-94.2, 0, side * 6.0}, 16500, wingGrey),
                                     body, true);
             wg.flap = 35;
             c.comps.push_back(wg);
-            // Graceful 787 raked wingtip (higher sweep 54 deg, slightly greater dihedral)
-            Component tip = panel(side > 0 ? "Left raked wingtip" : "Right raked wingtip", {3.3, 1.95, 0.24}, 0.28, 54,
-                                  {side * 29.8, 1.05, -10.8}, {-92.0, 0, side * 11.0}, 420, boeingBlue);
+            if (side > 0) mainGearTopY = airfoilPoint(wg, 0.10, 0.78, -1.0).y + 0.20;
+            // Graceful 787 raked wingtip joined seamlessly to the wingtip chord
+            Component tip = attachWingtip(panel(side > 0 ? "Left raked wingtip" : "Right raked wingtip", {3.3, 1.75, 0.24}, 0.28, 54,
+                                                {side * 29.8, 0.5, -10.0}, {-92.0, 0, side * 11.0}, 420, boeingBlue),
+                                          wg, 0.12);
             tip.func = Func::Structure;
             c.comps.push_back(tip);
-            c.comps.push_back(ell("Wingtip nav light", {0.12, 0.10, 0.28}, {side * 31.3, 1.38, -12.6}, {}, 2, side > 0 ? navRed : navGrn));
-            // Four under-wing flap track fairing canoes per wing
+            {
+                Vec3d np = airfoilPoint(tip, 0.96, 0.22, 0.0);
+                c.comps.push_back(ell("Wingtip nav light", {0.12, 0.10, 0.28}, {np.x + side * 0.03, np.y, np.z}, {}, 2, side > 0 ? navRed : navGrn));
+            }
+            // Four under-wing flap track fairing canoes seated cleanly along the wing trailing-edge underside
             for (int fc = 0; fc < 4; fc++) {
-                double fx = side * (6.6 + fc * 4.7), fy = -1.78 + fc * 0.50, fz = -3.8 - fc * 2.15;
-                c.comps.push_back(loft("Flap track fairing", {0.34, 0.42, 3.2}, {fx, fy, fz}, {}, 0.28, 0.48, 0.18, 0, 0.5, 0.25, 45, wingGrey));
+                double u = 0.18 + fc * 0.15;
+                Vec3d fp = airfoilPoint(wg, u, 0.86, -1.0);
+                c.comps.push_back(loft("Flap track fairing", {0.34, 0.42, 3.2}, {fp.x, fp.y - 0.10, fp.z - 0.35}, {}, 0.28, 0.48, 0.18, 0, 0.5, 0.25, 45, wingGrey));
             }
             // Under-wing engine pylon + 330 kN GEnx-class high-bypass turbofan with chevron exhaust cowl
             c.comps.push_back(loft("Engine pylon", {0.68, 1.55, 6.8}, {side * 9.8, -1.55, 2.2}, {}, 0.24, 0.42, 0.2, 0, 0.4, 0.35, 950, wingGrey));
@@ -962,6 +1020,7 @@ std::vector<Craft> builtinCrafts() {
             mg.name = "Main Bogie gear";
             mg.dims = {0.20, 0.20, 2.80};
             mg.pos = {side * 4.9, -3.775, -1.7};
+            seatGearTop(mg, mainGearTopY);
             mg.massOverride = 2800;
             c.comps.push_back(mg);
         }
@@ -979,7 +1038,10 @@ std::vector<Craft> builtinCrafts() {
         Component fus = loft("A350 Fuselage", {5.96, 6.08, 66.8}, {0, 0, 0}, {}, 0.13, 0.26, 0.12, 0.48, 0.72, 0.06, 82000, white);
         c.comps.push_back(fus);
         c.comps.push_back(loft("Belly fairing", {6.40, 1.65, 21.0}, {0, -2.62, 1.2}, {}, 0.26, 0.34, 0.24, 0, 0.7, 0.45, 2500, wingGrey));
-        c.comps.push_back(cyl("APU exhaust", 0.28, 0.42, 1.2, {0, 1.68, -33.6}, {}, 130, metal));
+        {
+            Vec3d te = loftTailEnd(fus);
+            c.comps.push_back(cyl("APU exhaust", 0.26, 0.38, 1.2, {te.x, te.y, te.z - 0.28}, {}, 130, metal));
+        }
         // Iconic 6-pane A350 "Zorro mask" curved cockpit windows
         {
             Vec3d p, n;
@@ -995,25 +1057,33 @@ std::vector<Craft> builtinCrafts() {
         c.comps.push_back(ell("Upper beacon", {0.14, 0.14, 0.18}, {0, 3.10, 5.0}, {}, 2, navRed));
         c.comps.push_back(ell("Lower beacon", {0.14, 0.14, 0.18}, {0, -3.40, 0.0}, {}, 2, navRed));
         const std::vector<Component> body{fus};
+        double mainGearTopY = -1.85;
         for (int side = -1; side <= 1; side += 2) {
             Component wg = seatRoot(panel(side > 0 ? "Left wing" : "Right wing", {29.2, 8.00, 0.84}, 0.23, 32,
                                           {side * 17.2, -0.52, -2.0}, {-94.3, 0, side * 6.0}, 18800, wingGrey),
                                     body, true);
             wg.flap = 35;
             c.comps.push_back(wg);
-            // Iconic two-segment gracefully upswept A350 curved sharklet winglet
-            Component wl1 = panel("Winglet transition", {1.6, 2.25, 0.22}, 0.68, 46,
-                                  {side * 31.8, 1.50, -11.4}, {-91.0, 0, side * 42.0}, 260, airbusNavy);
+            if (side > 0) mainGearTopY = airfoilPoint(wg, 0.10, 0.78, -1.0).y + 0.20;
+            // Iconic two-segment gracefully upswept A350 curved sharklet winglet joined seamlessly to the wingtip
+            Component wl1 = attachWingtip(panel("Winglet transition", {1.6, 2.50, 0.22}, 0.68, 46,
+                                                {side * 31.8, 1.0, -10.5}, {-91.0, 0, side * 42.0}, 260, airbusNavy),
+                                          wg, 0.12);
             wl1.func = Func::Structure;
             c.comps.push_back(wl1);
-            Component wl2 = panel("Curved sharklet", {2.6, 1.55, 0.16}, 0.42, 42,
-                                  {side * 32.8, 3.25, -13.0}, {-90.0, 0, side * 76.0}, 280, teal);
+            Component wl2 = attachWingtip(panel("Curved sharklet", {2.6, 1.44, 0.16}, 0.42, 42,
+                                                {side * 32.8, 2.8, -12.0}, {-90.0, 0, side * 76.0}, 280, teal),
+                                          wl1, 0.10);
             wl2.func = Func::Structure;
             c.comps.push_back(wl2);
-            c.comps.push_back(ell("Wingtip nav light", {0.12, 0.10, 0.28}, {side * 32.3, 1.85, -11.9}, {}, 2, side > 0 ? navRed : navGrn));
+            {
+                Vec3d np = airfoilPoint(wl1, 0.25, 0.12, 0.0);
+                c.comps.push_back(ell("Wingtip nav light", {0.12, 0.10, 0.28}, {np.x + side * 0.03, np.y, np.z}, {}, 2, side > 0 ? navRed : navGrn));
+            }
             for (int fc = 0; fc < 4; fc++) {
-                double fx = side * (7.2 + fc * 5.2), fy = -1.82 + fc * 0.54, fz = -4.2 - fc * 2.35;
-                c.comps.push_back(loft("Flap track fairing", {0.36, 0.44, 3.4}, {fx, fy, fz}, {}, 0.28, 0.48, 0.18, 0, 0.5, 0.25, 50, wingGrey));
+                double u = 0.18 + fc * 0.15;
+                Vec3d fp = airfoilPoint(wg, u, 0.86, -1.0);
+                c.comps.push_back(loft("Flap track fairing", {0.36, 0.44, 3.4}, {fp.x, fp.y - 0.11, fp.z - 0.38}, {}, 0.28, 0.48, 0.18, 0, 0.5, 0.25, 50, wingGrey));
             }
             c.comps.push_back(loft("Engine pylon", {0.72, 1.62, 7.2}, {side * 10.6, -1.58, 2.3}, {}, 0.24, 0.42, 0.2, 0, 0.4, 0.35, 1100, wingGrey));
             Component eng = part(Func::Jet, "jet_tf375");
@@ -1057,6 +1127,7 @@ std::vector<Craft> builtinCrafts() {
             mg.name = "Main Bogie gear";
             mg.dims = {0.21, 0.21, 3.25};
             mg.pos = {side * 5.3, -4.05, -1.9};
+            seatGearTop(mg, mainGearTopY);
             mg.massOverride = 3100;
             c.comps.push_back(mg);
         }
@@ -1073,7 +1144,10 @@ std::vector<Craft> builtinCrafts() {
         Component fus = loft("A320 Fuselage", {3.95, 4.14, 37.6}, {0, 0, 0}, {}, 0.15, 0.25, 0.14, 0.48, 0.72, 0.08, 26500, white);
         c.comps.push_back(fus);
         c.comps.push_back(loft("Belly fairing", {4.30, 1.05, 11.8}, {0, -1.80, 0.5}, {}, 0.26, 0.34, 0.25, 0, 0.7, 0.45, 780, wingGrey));
-        c.comps.push_back(cyl("APU exhaust", 0.18, 0.28, 0.85, {0, 1.02, -18.9}, {}, 55, metal));
+        {
+            Vec3d te = loftTailEnd(fus);
+            c.comps.push_back(cyl("APU exhaust", 0.17, 0.26, 0.85, {te.x, te.y, te.z - 0.18}, {}, 55, metal));
+        }
         // Classic 6-pane Airbus A320 cockpit windows
         {
             Vec3d p, n;
@@ -1088,21 +1162,28 @@ std::vector<Craft> builtinCrafts() {
         c.comps.push_back(ell("Upper beacon", {0.10, 0.10, 0.14}, {0, 2.12, 2.2}, {}, 1, navRed));
         c.comps.push_back(ell("Lower beacon", {0.10, 0.10, 0.14}, {0, -2.30, 0.0}, {}, 1, navRed));
         const std::vector<Component> body{fus};
+        double mainGearTopY = -1.10;
         for (int side = -1; side <= 1; side += 2) {
             Component wg = seatRoot(panel(side > 0 ? "Left wing" : "Right wing", {15.8, 4.15, 0.46}, 0.26, 25,
                                           {side * 9.5, -0.58, -0.9}, {-94.2, 0, side * 5.0}, 4900, wingGrey),
                                     body, true);
             wg.flap = 40;
             c.comps.push_back(wg);
-            // Tall A320neo Sharklet wingtip device
-            Component sh = panel(side > 0 ? "Left Sharklet" : "Right Sharklet", {2.35, 1.25, 0.12}, 0.38, 38,
-                                 {side * 17.6, 1.18, -5.2}, {-90.0, 0, side * 74.0}, 120, sky);
+            if (side > 0) mainGearTopY = airfoilPoint(wg, 0.15, 0.72, -1.0).y + 0.15;
+            // Tall A320neo Sharklet wingtip device joined seamlessly to the wingtip chord
+            Component sh = attachWingtip(panel(side > 0 ? "Left Sharklet" : "Right Sharklet", {2.35, 1.18, 0.12}, 0.38, 38,
+                                               {side * 17.6, 0.8, -4.5}, {-90.0, 0, side * 74.0}, 120, sky),
+                                         wg, 0.08);
             sh.func = Func::Structure;
             c.comps.push_back(sh);
-            c.comps.push_back(ell("Wingtip nav light", {0.09, 0.08, 0.20}, {side * 17.4, 0.12, -4.7}, {}, 1, side > 0 ? navRed : navGrn));
+            {
+                Vec3d np = airfoilPoint(wg, 1.0, 0.18, 0.0);
+                c.comps.push_back(ell("Wingtip nav light", {0.09, 0.08, 0.20}, {np.x + side * 0.02, np.y, np.z}, {}, 1, side > 0 ? navRed : navGrn));
+            }
             for (int fc = 0; fc < 3; fc++) {
-                double fx = side * (4.4 + fc * 3.4), fy = -1.32 + fc * 0.30, fz = -2.1 - fc * 1.15;
-                c.comps.push_back(loft("Flap track fairing", {0.24, 0.30, 2.1}, {fx, fy, fz}, {}, 0.28, 0.48, 0.18, 0, 0.5, 0.25, 22, wingGrey));
+                double u = 0.20 + fc * 0.19;
+                Vec3d fp = airfoilPoint(wg, u, 0.86, -1.0);
+                c.comps.push_back(loft("Flap track fairing", {0.24, 0.30, 2.1}, {fp.x, fp.y - 0.07, fp.z - 0.22}, {}, 0.28, 0.48, 0.18, 0, 0.5, 0.25, 22, wingGrey));
             }
             c.comps.push_back(loft("Engine pylon", {0.48, 1.05, 4.6}, {side * 5.75, -1.10, 1.2}, {}, 0.24, 0.42, 0.2, 0, 0.4, 0.35, 340, wingGrey));
             Component eng = part(Func::Jet, "jet_tf120");
@@ -1146,6 +1227,7 @@ std::vector<Craft> builtinCrafts() {
             mg.name = "Twin Main gear";
             mg.dims = {0.12, 0.12, 2.15};
             mg.pos = {side * 3.8, -2.475, -1.0};
+            seatGearTop(mg, mainGearTopY);
             mg.massOverride = 880;
             c.comps.push_back(mg);
         }
