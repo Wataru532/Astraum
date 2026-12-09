@@ -2113,6 +2113,19 @@ const E TABLE[] = {
     {"Body", "天体", "Himmelskörper"},
     {"Warp to braking", "減速まで早送り", "Bis Bremsung vorspulen"},
     {"Deploy landing legs!", "着陸脚を展開してください!", "Landebeine ausfahren!"},
+    // Startup loading screen & concise UI status labels
+    {"Loading...", "読み込み中...", "Wird geladen..."},
+    {"Loading part catalog...", "パーツカタログを読み込み中...", "Teilekatalog wird geladen..."},
+    {"Initializing renderer...", "レンダラーを初期化中...", "Renderer wird initialisiert..."},
+    {"Initializing audio...", "オーディオを初期化中...", "Audio wird initialisiert..."},
+    {"Configuring graphics...", "グラフィック設定を適用中...", "Grafik wird konfiguriert..."},
+    {"Loading spacecraft textures...", "機体テクスチャを読み込み中...", "Raumfahrzeug-Texturen werden geladen..."},
+    {"Loading planetary terrain...", "惑星地形データを読み込み中...", "Planetengelände wird geladen..."},
+    {"Loading saved data...", "セーブデータを読み込み中...", "Speicherdaten werden geladen..."},
+    {"Ready", "準備完了", "Bereit"},
+    {"Planning...", "計画中...", "Wird geplant..."},
+    {"No bases yet", "まだ基地はありません", "Noch keine Basen"},
+    {"No maps yet", "マップはまだありません", "Noch keine Karten"},
 };
 // clang-format on
 

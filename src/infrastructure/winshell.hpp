@@ -11,4 +11,6 @@ std::filesystem::path picturesDir();
 void openFolder(const std::filesystem::path& dir);
 // an RCDATA resource embedded in the executable (app.rc); the data stays valid for the process lifetime
 bool resource(int id, const void*& data, size_t& size);
+// enable Windows dark title bar & dark caption styling on a native HWND
+void applyDarkTitleBar(void* nativeHandle);
 } // namespace winshell

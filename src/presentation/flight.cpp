@@ -1709,10 +1709,7 @@ void achievementsModal(App& app) {
     if (!W.mapName.empty()) sub = W.mapName + "  ·  " + sub;
     text(sub, r.x + 60, r.y + 50, 14, col::dim);
     if (iconButton({r.x + r.width - 48, r.y + 16, 32, 32}, Icon::Close) || IsKeyPressed(KEY_ESCAPE)) { achOpen = false; return; }
-    float ny = wrap(W.recordsOn ? "Only vessels launched from Earth or a surface base's launch pad count: not craft deployed beside a base, starts in orbit, or flights with infinite fuel or hyperspace."
-                                : "Tutorials earn no achievements: play a map (New game).",
-                    r.x + 24, r.y + 78, r.width - 48, 13, col::faint);
-    Rectangle lr{r.x + 16, ny + 10, r.width - 32, r.y + r.height - ny - 26};
+    Rectangle lr{r.x + 16, r.y + 78, r.width - 32, r.height - 94};
     // rows: a header per body, then two cards per row
     struct Row { int header; int a, b; };
     std::vector<Row> rows;
@@ -2460,18 +2457,9 @@ void navPanel(App& app, Vessel& av) {
     float SW = ui::SW();
     Rectangle r{SW - 704, 282, 340, 0}; // (beside the stage panel: clear of the time warp and the notifications)
     float w = r.width - 32;
-    float hintH = 0;
-    std::string hint;
-    if (g.mode == Mode::Message || g.mode == Mode::Launch) hint = g.message;
-    else if (g.mode == Mode::Transfer) hint = tr("Turn along the orange burn marker (SAS Burn) and burn until the remaining velocity change is zero.");
-    else if (g.mode == Mode::Coast) hint = tr("Coast to the intercept. Close by, the panel switches to the docking approach.");
-    else hint = tr("Translate with RCS by the amounts shown; keep the closing speed low near the port.");
-    {
-        hintH = wrap(hint, 0, 0, w, 13, col::faint, -1e9f) + 6; // (measured: wrap draws nothing above maxY)
-    }
     // a burn is asked for but the engines are not lit (a start in orbit, after staging): say how to light them
     bool needIgnite = !av.ignited && (g.mode == Mode::Transfer || (g.mode == Mode::Proximity && len(g.dvCraft) > 3));
-    float bodyH = g.mode == Mode::Message ? 0 : g.mode == Mode::Transfer ? 6 * 21 + 26 + 44 : g.mode == Mode::Coast ? 4 * 21 + 26 + 44
+    float bodyH = g.mode == Mode::Message ? 26 : g.mode == Mode::Transfer ? 6 * 21 + 26 + 44 : g.mode == Mode::Coast ? 4 * 21 + 26 + 44
                 : g.mode == Mode::Launch ? 3 * 21 + 26 + 44 + 38 : 0;
     // proximity: the RCS lines
     struct Ax { double v; keys::A plus, minus; const char* pn; const char* mn; };
@@ -2485,7 +2473,7 @@ void navPanel(App& app, Vessel& av) {
         bodyH = 26 + 2 * 21 + std::max(rcsLines, 1) * 21 + (dvLen > 3 ? 21 : 0) + (g.alignDeg >= 0 ? 21 : 0) + 44;
     }
     if (needIgnite) bodyH += 21;
-    r.height = 36 + bodyH + hintH + 8;
+    r.height = 36 + bodyH + 10;
     panel(r);
     float y = r.y + 12;
     text("NAVIGATION", r.x + 16, y, 13, col::dim, true);
@@ -2501,7 +2489,10 @@ void navPanel(App& app, Vessel& av) {
         if (button(b, label, av.sas == m, true)) av.sas = av.sas == m ? SAS::Stability : m;
     };
     Color burnC{251, 146, 60, 255};
-    if (g.mode == Mode::Launch) {
+    if (g.mode == Mode::Message) {
+        text(fit(tr(g.planning ? "Planning..." : "No plan"), w, 15, true), r.x + 16, y, 15, g.planning ? col::dim : col::warn, true);
+        y += 26;
+    } else if (g.mode == Mode::Launch) {
         // on the pad: when the site passes under the target's orbital plane, and the heading along it
         double dt = g.tLaunch - W.t;
         if (dt > 30) text(fit(trf("Launch window in {0}", formatTime(dt)), w, 15, true), r.x + 16, y, 15, col::text, true);
@@ -2570,7 +2561,6 @@ void navPanel(App& app, Vessel& av) {
         text(fit(trf("Engines are off: press {0} to ignite", k.empty() ? std::string("-") : k), w, 13, true), r.x + 16, y, 13, col::warn, true);
         y += 21;
     }
-    wrap(hint, r.x + 16, y, w, 13, g.mode == Mode::Message ? col::warn : col::faint);
     g_navBottom = r.y + r.height;
 }
 
@@ -2587,7 +2577,7 @@ void baseNavPanel(App& app, Vessel& av) {
     struct Row { std::string k, v; Color c; };
     std::vector<Row> rows;
     auto kv = [&](const std::string& k, const std::string& v, Color c = col::text) { rows.push_back({k, v, c}); };
-    std::string title, hint = g.message;
+    std::string title;
     Color titleC = col::text;
     double now = W.t;
     bool showThrottle = false;
@@ -2746,7 +2736,6 @@ void baseNavPanel(App& app, Vessel& av) {
                        (g.tBurn >= 0 && g.tBurn - now < 30));
     bool needLegs = av.hasLegs && !av.legsDeployed &&
                     (g.mode == BaseMode::Braking || g.mode == BaseMode::Terminal) && g.altGround < 600.0;
-    float hintH = hint.empty() ? 0 : wrap(hint, 0, 0, w, 13, col::faint, -1e9f) + 6;
     std::vector<const char*> btnLabels;
     if (btns & B_ASCENT) btnLabels.push_back("SAS Ascent");
     if (btns & B_WARP_WIN) btnLabels.push_back("Warp to window");
@@ -2760,7 +2749,7 @@ void baseNavPanel(App& app, Vessel& av) {
         if (measure(tr(l), 16).x + 26 + 30 > halfW) stackBtns = true;
     int nBtnRows = btnLabels.empty() ? 0 : (stackBtns ? (int)btnLabels.size() : 1);
     r.height = 38 + 28 + rows.size() * 21 + (showThrottle ? 14 : 0) + (nBtnRows > 0 ? 44 + (nBtnRows - 1) * 38 : 0) +
-               (needIgnite ? 21 : 0) + (needLegs ? 21 : 0) + hintH + 8;
+               (needIgnite ? 21 : 0) + (needLegs ? 21 : 0) + 10;
     panel(r);
     float y = r.y + 12;
     text("BASE LANDING", r.x + 16, y, 13, col::dim, true);
@@ -2829,7 +2818,6 @@ void baseNavPanel(App& app, Vessel& av) {
         text(fit(tr("Deploy landing legs!") + (k.empty() ? std::string() : " (" + k + ")"), w, 13, true), r.x + 16, y, 13, col::warn, true);
         y += 21;
     }
-    if (!hint.empty()) wrap(hint, r.x + 16, y, w, 13, col::faint);
     g_navBottom = r.y + r.height;
 }
 
@@ -2847,10 +2835,10 @@ void missionPanel(App& app, Vessel& av) {
     const Body& tb = U.bodies[av.target];
     std::string goal = m.goal >= 0 && m.goal != av.target ? U.bodies[m.goal].name : std::string();
     Color burnC{251, 146, 60, 255};
-    // the lines of this phase: (key, value, colour); the title; the hint; the buttons
+    // the lines of this phase: (key, value, colour); the title; the buttons
     struct Row { std::string k, v; Color c; };
     std::vector<Row> rows;
-    std::string title, hint;
+    std::string title;
     Color titleC = col::text;
     auto kv = [&](const std::string& k, const std::string& v, Color c = col::text) { rows.push_back({k, v, c}); };
     double now = W.t;
@@ -2867,7 +2855,7 @@ void missionPanel(App& app, Vessel& av) {
     switch (m.phase) {
     case Phase::Message:
         title = tr("No plan");
-        hint = tr(m.message);
+        titleC = col::warn;
         break;
     case Phase::Prelaunch:
         if (m.tLaunch < 0) title = tr("Launch any time");
@@ -2880,8 +2868,6 @@ void missionPanel(App& app, Vessel& av) {
         kv("Parking orbit", formatDist(m.parkAlt));
         kv("Heading", tr("90° (due east)"));
         if (m.tArrive > 0) kv("Arrival (planned)", formatDate(m.tArrive));
-        hint = m.transferWindow ? tr("Launch on the day of the window into the parking orbit; the panel then gives the departure burn.")
-                                : tr("At the window, lift off with SAS Ascent: the orbit plane then passes under the target.");
         if (m.tLaunch - now > 60) btns |= B_WARP_LAUNCH;
         btns |= B_ASCENT;
         break;
@@ -2889,7 +2875,6 @@ void missionPanel(App& app, Vessel& av) {
         title = trf("Climbing to a {0} parking orbit", formatDist(m.parkAlt));
         kv("Apoapsis", m.ap >= 0 ? formatDist(m.ap) : tr("escape"));
         kv("Periapsis", formatDist(m.pe), m.pe < 0 ? col::warn : col::text);
-        hint = tr("SAS Ascent flies the gravity turn, coasts to the apoapsis and makes the orbit insertion burn. Staging is yours.");
         btns |= B_ASCENT;
         break;
     case Phase::Departure:
@@ -2898,7 +2883,6 @@ void missionPanel(App& app, Vessel& av) {
         if (m.tWindow > now + 600) kv("Transfer window", trf("in {0}", formatTime(m.tWindow - now)));
         if (m.tArrive > 0) kv("Flight time", formatTime(m.tArrive - std::max(now, m.tBurn)));
         kv("Orbit", formatDist(m.pe) + "  ×  " + (m.ap >= 0 ? formatDist(m.ap) : tr("escape")));
-        hint = tr("Turn along the orange burn marker (SAS Burn), light the engines at the time and burn until the velocity change left is zero.");
         btns |= B_BURN | B_WARP_BURN;
         break;
     case Phase::Transfer:
@@ -2912,7 +2896,6 @@ void missionPanel(App& app, Vessel& av) {
             if (m.tArrive > 0) kv("Arrival (planned)", formatDate(m.tArrive));
             btns |= B_BURN | B_WARP_BURN;
         } else title = tr("Coasting");
-        hint = m.message.empty() ? tr("Coast on (time warp is safe); the panel gives the capture burn on arrival.") : tr(m.message);
         break;
     case Phase::Arrival:
         if (m.tBurn >= 0) {
@@ -2920,7 +2903,6 @@ void missionPanel(App& app, Vessel& av) {
             kv("Velocity change (retrograde)", fmt("%.0f m/s", m.dv), burnC);
         } else title = tr("Arriving");
         kv("Periapsis", formatDist(m.pe), m.impact ? col::warn : col::text);
-        hint = m.message.empty() ? tr("Burn retrograde at the periapsis (SAS Burn) to stay in orbit.") : tr(m.message);
         if (m.tBurn >= 0) btns |= B_BURN | B_WARP_BURN;
         break;
     case Phase::InOrbit:
@@ -2928,13 +2910,10 @@ void missionPanel(App& app, Vessel& av) {
         titleC = col::good;
         kv("Apoapsis", formatDist(m.ap));
         kv("Periapsis", formatDist(m.pe));
-        hint = tr("Mission complete: the orbit is above the air and the relief.");
         break;
     default: break;
     }
-    if (m.phase != Phase::Message && !m.message.empty() && m.phase != Phase::Transfer && m.phase != Phase::Arrival) hint = tr(m.message) + "  " + hint;
     bool needIgnite = !av.ignited && (btns & B_BURN) && m.tBurn - now < 30;
-    float hintH = hint.empty() ? 0 : wrap(hint, 0, 0, w, 13, col::faint, -1e9f) + 6; // (measured: wrap draws nothing above maxY)
     // the buttons side by side, or one per row where a label would not fit half the panel (German, Japanese)
     std::vector<const char*> btnLabels;
     if (btns & B_ASCENT) btnLabels.push_back("SAS Ascent");
@@ -2946,7 +2925,7 @@ void missionPanel(App& app, Vessel& av) {
     for (const char* l : btnLabels)
         if (measure(tr(l), 16).x + 26 + 30 > halfW) stackBtns = true;
     int nBtnRows = btnLabels.empty() ? ((btns & B_WARP_ENC) ? 1 : 0) : (stackBtns ? (int)btnLabels.size() : 1);
-    r.height = 38 + 26 + (goal.empty() ? 0 : 20) + rows.size() * 21 + (nBtnRows > 0 ? 44 + (nBtnRows - 1) * 38 : 0) + (needIgnite ? 21 : 0) + hintH + 8;
+    r.height = 38 + 26 + (goal.empty() ? 0 : 20) + rows.size() * 21 + (nBtnRows > 0 ? 44 + (nBtnRows - 1) * 38 : 0) + (needIgnite ? 21 : 0) + 10;
     panel(r);
     float y = r.y + 12;
     text("MISSION", r.x + 16, y, 13, col::dim, true);
@@ -3004,7 +2983,6 @@ void missionPanel(App& app, Vessel& av) {
         text(fit(trf("Engines are off: press {0} to ignite", k.empty() ? std::string("-") : k), w, 13, true), r.x + 16, y, 13, col::warn, true);
         y += 21;
     }
-    if (!hint.empty()) wrap(hint, r.x + 16, y, w, 13, m.phase == Phase::Message || m.impact ? col::warn : col::faint);
     g_navBottom = r.y + r.height;
 }
 
@@ -3776,11 +3754,13 @@ void buildModal(App& app) {
     }
     const Vessel& v = W.vessels[idx];
     dim();
-    float SW = ui::SW(), SH = ui::SH(), dw = std::min(600.0f, SW - 40), dh = std::min(640.0f, SH - 40);
+    bool founding = pl.joins < 0;
+    float SW = ui::SW(), SH = ui::SH(), dw = std::min(600.0f, SW - 40);
+    float wantH = 86.0f + (founding ? 68.0f : 0.0f) + 24.0f + (float)pl.modules.size() * 22.0f + 10.0f + 24.0f + 72.0f + 84.0f;
+    float dh = std::min(std::max(wantH, 340.0f), SH - 40);
     Rectangle r{(SW - dw) / 2, (SH - dh) / 2, dw, dh};
     panel(r, Color{20, 26, 36, 252}, 14);
     icon(Icon::Base, {r.x + 24, r.y + 20, 26, 26}, col::accent);
-    bool founding = pl.joins < 0;
     text(founding ? tr("Build a surface base") : trf("Add modules to {0}", W.bases[pl.joins].name), r.x + 60, r.y + 20, 22, col::text, true);
     text(fit(trf("{0} on {1}", v.name, tr(W.U.bodies[v.ref].name)), r.width - 48, 13), r.x + 24, r.y + 56, 13, col::dim);
     float y = r.y + 86;
@@ -3805,12 +3785,6 @@ void buildModal(App& app) {
     text("AFTER BUILDING", r.x + 24, y, 13, col::dim, true);
     y += 24;
     requirementsBlock(st, r.x + 24, y, r.width - 48);
-    y += 4;
-    bool padReady = st.hasPad || st.requirementsMet();
-    y = wrap(padReady ? tr("The base gets a launch pad: rockets designed in the factory can be launched from it (choose it as the launch site).")
-                      : trf("No launch pad yet: a base needs a habitat, an ISRU propellant plant and {0} kW of power to launch rockets.", kw0(BASE_LAUNCH_KW)),
-             r.x + 24, y, r.width - 48, 13, padReady ? col::good : col::dim) + 6;
-    wrap("The modules are unloaded and set up around the base; what is left of the vessel stays where it landed.", r.x + 24, y, r.width - 48, 12, col::faint);
     float by = r.y + r.height - 60;
     std::string nm = cleanLineText(buildName, 48);
     bool nameOk = !founding || nm.find_first_not_of(' ') != std::string::npos;
@@ -3855,10 +3829,7 @@ void basesModal(App& app) {
     }
     Rectangle lr{r.x + 16, r.y + 64, r.width - 32, r.height - 80};
     if (W.bases.empty()) {
-        wrap(trf("No bases yet. Land a vessel carrying a habitat module (factory: Base parts) on the Moon, Mars or another solid world and build one there. "
-                 "With a habitat, an ISRU propellant plant and {0} kW of power the base gets a launch pad, and rockets can be launched from it.",
-                 kw0(BASE_LAUNCH_KW)),
-             lr.x + 8, lr.y + 8, lr.width - 16, 14, col::dim);
+        text("No bases yet", lr.x + 8, lr.y + 8, 14, col::dim);
         return;
     }
     const float rowH = 156;

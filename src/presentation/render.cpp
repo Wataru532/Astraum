@@ -3005,7 +3005,7 @@ Texture2D loadCraftResTex(int resId, int targetRes, size_t& bytesOut) {
     bytesOut += w * h * 4 * 4 / 3;
     return t;
 }
-bool ensureCraftTextures(int quality) {
+bool ensureCraftTextures(int quality, const std::function<void(float)>& onProgress = nullptr) {
     int q = std::clamp(quality, 0, 1);
     if (g_craftTexLoaded && g_craftTexQ == q) return true;
     unloadCraftTextures();
@@ -3026,6 +3026,12 @@ bool ensureCraftTextures(int quality) {
     };
     size_t bytes = 0;
     bool allOk = true;
+    const int totalMats = (int)(sizeof(cfgs) / sizeof(cfgs[0])) + 11;
+    int doneMats = 0;
+    auto tick = [&]() {
+        doneMats++;
+        if (onProgress) onProgress((float)doneMats / (float)totalMats);
+    };
     for (const auto& c : cfgs) {
         CraftPbrMat& m = g_craftMat[c.fin];
         m.alb = loadCraftResTex(c.baseId + 0, targetRes, bytes);
@@ -3037,6 +3043,7 @@ bool ensureCraftTextures(int quality) {
         m.triplanar = c.tri;
         m.ok = (m.alb.id && m.nrm.id && m.orm.id);
         allOk &= m.ok;
+        tick();
     }
     g_craftSilverFoil.alb = loadCraftResTex(534, targetRes, bytes);
     g_craftSilverFoil.nrm = loadCraftResTex(535, targetRes, bytes);
@@ -3047,6 +3054,7 @@ bool ensureCraftTextures(int quality) {
     g_craftSilverFoil.triplanar = 1;
     g_craftSilverFoil.ok = (g_craftSilverFoil.alb.id && g_craftSilverFoil.nrm.id && g_craftSilverFoil.orm.id);
     allOk &= g_craftSilverFoil.ok;
+    tick();
     auto loadVariant = [&](CraftPbrMat& m, int baseId, float metres, float tint, float normS, int tri = 0) {
         m.alb = loadCraftResTex(baseId + 0, targetRes, bytes);
         m.nrm = loadCraftResTex(baseId + 1, targetRes, bytes);
@@ -3057,6 +3065,7 @@ bool ensureCraftTextures(int quality) {
         m.triplanar = tri;
         m.ok = (m.alb.id && m.nrm.id && m.orm.id);
         allOk &= m.ok;
+        tick();
     };
     loadVariant(g_craftHeavyKerolox, 537, 3.6f, 0.06f, 0.44f);
     loadVariant(g_craftHeavyMethalox, 540, 3.2f, 0.06f, 0.40f);
@@ -3140,11 +3149,12 @@ std::string withPbr(const char* src, bool fragment = false) {
 }
 bool shaderOk(const Shader& sh) { return sh.id != 0 && sh.id != rlGetShaderIdDefault() && sh.locs != nullptr; }
 
-void init() {
+void init(const std::function<void(float)>& onProgress) {
     planetShader = LoadShaderFromMemory(PLANET_VS, PLANET_FS);
     planetLocs(planetShader, PL);
     planetStd = planetShader;
     PLstd = PL;
+    if (onProgress) onProgress(0.20f);
 
     shipShader = LoadShaderFromMemory(SHIP_VS, SHIP_FS);
     shipStd = shipShader;
@@ -3152,6 +3162,7 @@ void init() {
     applyShipLocs(shipLocStd);
     setI(shipShader, shipNSpots, 0);
     resetEnvironment();
+    if (onProgress) onProgress(0.40f);
 
     plasmaShader = LoadShaderFromMemory(PLASMA_VS, PLASMA_FS);
     plasmaShader.locs[SHADER_LOC_MATRIX_MODEL] = GetShaderLocation(plasmaShader, "matModel");
@@ -3187,6 +3198,7 @@ void init() {
     plumeMat = LoadMaterialDefault();
     plumeMat.shader = plumeShader;
     starMat = LoadMaterialDefault();
+    if (onProgress) onProgress(0.65f);
 
     sphereMesh = genSphere(96, 128);
     sphereLo = genSphere(24, 32);
@@ -3200,7 +3212,9 @@ void init() {
     canopyMesh[1] = genCanopy(1);
     wedgeMesh = genWedge();
     buildCapMesh();
+    if (onProgress) onProgress(0.85f);
     buildStarfield();
+    if (onProgress) onProgress(1.0f);
 
     Image wi = GenImageColor(4, 4, WHITE);
     whiteTex = LoadTextureFromImage(wi);
@@ -6732,13 +6746,13 @@ bool setPhysicalShading(bool on) {
     return use == on;
 }
 bool physicalShading() { return g_pbr; }
-bool setCraftTextures(bool on, int quality) {
+bool setCraftTextures(bool on, int quality, const std::function<void(float)>& onProgress) {
     if (!on) {
         g_craftTexOn = false;
         unloadCraftTextures();
         return true;
     }
-    if (!ensureCraftTextures(quality)) {
+    if (!ensureCraftTextures(quality, onProgress)) {
         g_craftTexOn = false;
         return false;
     }

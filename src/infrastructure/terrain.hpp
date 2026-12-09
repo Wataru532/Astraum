@@ -4,6 +4,7 @@
 // longitude from 180 W, v: colatitude). The same elevation feeds the ground contact of the physics and
 // the rendered relief, so a vessel stands on the mountain it is drawn on.
 #pragma once
+#include <functional>
 #include <vector>
 #include "ground.hpp"
 #include "mathx.hpp"
@@ -21,7 +22,7 @@ struct Map {
 };
 
 // load the embedded maps and bind them to the bodies of U (call once after the universe exists)
-void init(const Universe& U);
+void init(const Universe& U, const std::function<void(float)>& onProgress = nullptr);
 // stop the background tile worker before raylib / static teardown
 void shutdown();
 const Map* map(int body);   // nullptr: no relief (yet)

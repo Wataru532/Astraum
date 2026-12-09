@@ -122,13 +122,12 @@ void newMapModal(App& app) {
     wasOpen = app.newMapOpen;
     dim();
     float SW = ui::SW(), SH = ui::SH();
-    Rectangle r{(SW - 560) / 2, (SH - 250) / 2, 560, 250};
+    Rectangle r{(SW - 560) / 2, (SH - 210) / 2, 560, 210};
     panel(r, Color{20, 26, 36, 252}, 14);
     icon(Icon::Plus, {r.x + 24, r.y + 20, 24, 24}, col::accent);
     text("New map", r.x + 58, r.y + 18, 22, col::text, true);
-    wrap("A new game is saved as its own map. It is saved automatically from then on.", r.x + 24, r.y + 58, r.width - 48, 13, col::dim);
-    text("Map name", r.x + 24, r.y + 100, 13, col::dim, true);
-    textInput({r.x + 24, r.y + 122, r.width - 48, 40}, g_newName, 90, 7301);
+    text("Map name", r.x + 24, r.y + 66, 13, col::dim, true);
+    textInput({r.x + 24, r.y + 88, r.width - 48, 40}, g_newName, 90, 7301);
     bool ok = !trimmed(g_newName).empty();
     bool create = primaryButton({r.x + r.width - 184, r.y + r.height - 60, 160, 40}, "Create", Icon::Check, ok) ||
                   (ok && (IsKeyPressed(KEY_ENTER) || IsKeyPressed(KEY_KP_ENTER)));
@@ -191,7 +190,7 @@ void loadMapModal(App& app) {
     const float rowH = 84, thW = 128, thH = 72;
     bool load = false;
     if (g_list.empty()) {
-        wrap("No maps yet. Start a new game to create one.", lr.x + 8, lr.y + 12, lr.width - 16, 15, col::dim);
+        text("No maps yet", lr.x + 8, lr.y + 12, 15, col::dim);
     } else {
         float off = beginScroll(7302, lr, g_list.size() * rowH + 4);
         for (int i = 0; i < (int)g_list.size(); i++) {

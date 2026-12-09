@@ -51,4 +51,31 @@ bool resource(int id, const void*& data, size_t& size) {
     return data && size > 0;
 }
 
+void applyDarkTitleBar(void* nativeHandle) {
+    if (!nativeHandle) return;
+    HWND hwnd = static_cast<HWND>(nativeHandle);
+    using DwmSetAttrFn = HRESULT(WINAPI*)(HWND, DWORD, LPCVOID, DWORD);
+    static DwmSetAttrFn setAttr = []() -> DwmSetAttrFn {
+        HMODULE mod = GetModuleHandleW(L"dwmapi.dll");
+        if (!mod) mod = LoadLibraryExW(L"dwmapi.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+        if (!mod) return nullptr;
+        FARPROC p = GetProcAddress(mod, "DwmSetWindowAttribute");
+        return p ? reinterpret_cast<DwmSetAttrFn>(reinterpret_cast<void*>(p)) : nullptr;
+    }();
+    if (!setAttr) return;
+    const BOOL dark = TRUE;
+    // Windows 10 20H1+ / Windows 11 (20), fallback for Windows 10 1903/1909 (19)
+    if (FAILED(setAttr(hwnd, 20, &dark, sizeof(dark)))) {
+        setAttr(hwnd, 19, &dark, sizeof(dark));
+    }
+    // Windows 11 (build 22000+): dark space-base caption bar, light text, subtle dark border
+    const COLORREF captionCol = RGB(12, 16, 23);
+    const COLORREF textCol = RGB(226, 232, 240);
+    const COLORREF borderCol = RGB(34, 42, 58);
+    setAttr(hwnd, 35, &captionCol, sizeof(captionCol)); // DWMWA_CAPTION_COLOR
+    setAttr(hwnd, 36, &textCol, sizeof(textCol));       // DWMWA_TEXT_COLOR
+    setAttr(hwnd, 34, &borderCol, sizeof(borderCol));   // DWMWA_BORDER_COLOR
+    SetWindowPos(hwnd, nullptr, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+}
+
 } // namespace winshell

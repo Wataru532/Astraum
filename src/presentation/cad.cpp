@@ -1175,9 +1175,7 @@ void multiPanel(App& app, Rectangle R) {
     Craft& c = app.craft;
     float x = R.x + 14, w = R.width - 28, y = R.y + 12;
     text(trf("{0} components selected", std::to_string(selSet.size())), x, y, 18, col::accent, true);
-    y += 34;
-    wrap("Shared settings are applied to every selected component.", x, y, w, 13, col::dim);
-    y += 40;
+    y += 38;
     Craft before = c;
     bool changed = false;
     // stage group
@@ -1259,8 +1257,6 @@ void propertiesPanel(App& app, Rectangle R) {
         return;
     }
     if (sel < 0 || sel >= (int)c.comps.size()) {
-        wrap("Select a component in the 3D view or the component list. Add parts from the palette on the left.", R.x + 16, R.y + 16,
-             R.width - 32, 14, col::faint);
         return;
     }
     Component& k = c.comps[sel];
@@ -2325,7 +2321,6 @@ void cadFrame(App& app) {
         y += 30;
     }
     endScroll();
-    if (C.comps.empty()) wrap("Empty craft: add parts from the palette above.", cr.x + 8, cr.y + 8, cr.width - 16, 13, col::faint);
 
     // ---- right: properties / analysis
     Rectangle Rr{W - 392, 68, 380, H - 80};

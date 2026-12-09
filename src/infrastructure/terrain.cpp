@@ -691,7 +691,7 @@ void setFlatSpots(int body, const std::vector<Vec3d>& centres, double radius) {
     g_flatRev[body]++;
 }
 
-void init(const Universe& U) {
+void init(const Universe& U, const std::function<void(float)>& onProgress) {
     g_micro.assign(U.count(), MicroBody{});
     g_flat = std::make_unique<std::atomic<const FlatList*>[]>(U.count());
     for (int i = 0; i < U.count(); i++) g_flat[i].store(nullptr);
@@ -721,6 +721,8 @@ void init(const Universe& U) {
         bool solid = b.surf == Surf::Rocky || b.surf == Surf::Icy || b.surf == Surf::Desert;
         if (solid && !b.isStar && !b.gasGiant && b.radius > 0) g_gen[i] = Gen{true, b.comet, b.radius, b.seed, (int)b.surf, b.name};
     }
+    int srcDone = 0;
+    const int srcTotal = (int)(sizeof(SOURCES) / sizeof(SOURCES[0])) + 1;
     for (const Source& s : SOURCES) {
         int body = U.find(s.body);
         if (body < 0) continue;
@@ -737,6 +739,8 @@ void init(const Universe& U) {
         }
         g_byBody[body] = (int)g_maps.size();
         g_maps.push_back(std::move(m));
+        srcDone++;
+        if (onProgress) onProgress((float)srcDone / (float)srcTotal);
     }
     g_color.assign(U.count(), {});
     for (const Source& s : COLOR_ONLY) {
@@ -758,6 +762,7 @@ void init(const Universe& U) {
             g_maps.push_back(std::move(m));
         } else g_color[body].assign((const unsigned char*)cd, (const unsigned char*)cd + cs);
     }
+    if (onProgress) onProgress(1.0f);
     // the high-resolution tiles (resource ids: colour 211 + 2 i, elevation 212 + 2 i)
     g_worker.shutdown();
     g_hi.clear();

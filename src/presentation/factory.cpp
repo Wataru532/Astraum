@@ -714,11 +714,6 @@ void factoryFrame(App& app) {
         const PartDef& d = CATALOG.defs[hoverPart];
         text(fit(d.name, descR.width - 20, 15, true), descR.x + 10, descR.y + 8, 15, col::accent, true);
         wrap(partDescription(d), descR.x + 10, descR.y + 32, descR.width - 20, 14, col::text, descR.y + descR.height - 4);
-    } else {
-        wrap(placeSide ? "Side placement: click a solid booster or a radial part to attach it around the selected part. Height and angle are set below the part list."
-                       : "Click a part to add it below the selected part. Radial parts attach to the selected part's sides; switch Placement to Side for boosters.",
-             descR.x + 10,
-             descR.y + 12, descR.width - 20, 14, col::dim, descR.y + descR.height - 4);
     }
 
     // ---------------- right: assembly

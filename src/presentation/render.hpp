@@ -3,6 +3,7 @@
 #include "rl.hpp"
 #include "base.hpp"
 #include <cstdint>
+#include <functional>
 #include <vector>
 #include "craft.hpp"
 #include "parts.hpp"
@@ -18,7 +19,7 @@ bool setPhysicalShading(bool on);
 bool physicalShading();
 // Beta: realistic embedded PBR craft textures (12 materials x Albedo / Normal / ORM), Earthshine IBL & exterior
 // hardware details. quality 0: 1024 px, 1: 2048 px. Returns false when texture resources fail to load
-bool setCraftTextures(bool on, int quality);
+bool setCraftTextures(bool on, int quality, const std::function<void(float)>& onProgress = nullptr);
 bool craftTexturesActive();
 size_t craftTextureBytes();
 // HDR Bloom + Auto-Exposure post-processing (float16 scene buffer + separable Gaussian bloom + ACES composite)
@@ -54,7 +55,7 @@ struct Cam {
     float fovy = 60;
 };
 
-void init();
+void init(const std::function<void(float)>& onProgress = nullptr);
 void trimCaches(bool hard);   // release regenerable GPU/CPU caches under memory pressure
 // bake at most one requested planet field texture; call once per frame outside any 3D pass
 void serviceBakes();

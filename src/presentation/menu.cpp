@@ -47,8 +47,7 @@ void keyBindingsModal(App& app) {
         }
     }
     bool closeNow = iconButton({r.x + r.width - 48, r.y + 16, 32, 32}, Icon::Close) || (!wasCapturing && IsKeyPressed(KEY_ESCAPE));
-    float y = wrap("Click a slot, then press a key or a mouse button (Ctrl / Shift / Alt can be held). Esc cancels, right-click clears a slot.",
-                   r.x + 24, r.y + 58, r.width - 48, 13, col::dim) + 8;
+    float y = r.y + 60;
     // ---- list
     Rectangle lr{r.x + 16, y, r.width - 32, r.y + r.height - 72 - y};
     struct Group { const char* title; keys::Ctx ctx; };
@@ -170,7 +169,10 @@ void creditsModal(App& app) {
 // borderless full screen on the window's monitor (F11 / Settings); the window comes back to its size and place
 void setFullscreen(App& app, bool on) {
     bool now = IsWindowState(FLAG_BORDERLESS_WINDOWED_MODE);
-    if (on != now) ToggleBorderlessWindowed();
+    if (on != now) {
+        ToggleBorderlessWindowed();
+        if (!IsWindowState(FLAG_BORDERLESS_WINDOWED_MODE)) winshell::applyDarkTitleBar(GetWindowHandle());
+    }
     app.fullscreen = IsWindowState(FLAG_BORDERLESS_WINDOWED_MODE);
     savePrefs(app);
 }
@@ -275,8 +277,7 @@ void settingsModal(App& app) {
             cx += w + 8;
         }
     }
-    y = wrap("The size of the whole interface (panels, buttons, text) on top of the display scaling. A large GUI is limited by the window size.",
-             lx, y + 38, colW, 13, col::faint) + 12;
+    y += 44;
     if (toggle({lx, y, colW, 32}, "Reverse zoom direction", app.reverseZoom)) {
         nav::setReverseZoom(app.reverseZoom);
         savePrefs(app);
@@ -284,11 +285,10 @@ void settingsModal(App& app) {
     y += 44;
     text("FUN MODES", lx, y, 13, col::dim, true);
     y += 24;
-    y = wrap("Achievements are not earned by vessels flown with these modes.", lx, y, colW, 13, col::faint) + 8;
     toggle({lx, y, colW, 34}, "Infinite fuel and electricity", s.infiniteFuel);
-    y = wrap("Propellant and batteries are never consumed. Physics is otherwise unchanged.", lx, y + 38, colW, 13, col::faint) + 10;
+    y += 40;
     toggle({lx, y, colW, 34}, "Hyperspace travel", s.hyperspace);
-    y = wrap("Vessels with a Hyperspace Drive can jump to any body (key Y). Fictional.", lx, y + 38, colW, 13, col::faint) + 12;
+    y += 44;
     text("Hyperspace speed", lx, y, 15, col::text);
     y += 28;
     {
@@ -349,13 +349,13 @@ void settingsModal(App& app) {
         if (!app.adaptiveDetail) gfx::setPlanetDetail(16);
         savePrefs(app);
     }
-    float leftEnd = wrap("Lowers the finest planet surface detail only while the GPU cannot reach the frame-rate limit.", lx, y + 36, colW, 13, col::faint);
-    if (toggle({lx, leftEnd + 10, colW, 32}, "Asteroid belt and Kuiper belt on the map", app.showBelts)) savePrefs(app);
-    leftEnd += 46;
+    float leftEnd = y + 38;
+    if (toggle({lx, leftEnd, colW, 32}, "Asteroid belt and Kuiper belt on the map", app.showBelts)) savePrefs(app);
+    leftEnd += 40;
     {
         bool fs = app.fullscreen;
-        if (toggle({lx, leftEnd + 10, colW, 32}, trf("Full screen ({0})", keys::label(keys::A::Fullscreen)), fs)) setFullscreen(app, fs);
-        leftEnd += 46;
+        if (toggle({lx, leftEnd, colW, 32}, trf("Full screen ({0})", keys::label(keys::A::Fullscreen)), fs)) setFullscreen(app, fs);
+        leftEnd += 40;
     }
     // ---- right column: launch site
     y = top;
@@ -383,7 +383,7 @@ void settingsModal(App& app) {
         textR(tr(app.world.U.bodies[sb.body].name), row.x + row.width - 12, row.y + 7, 13, col::dim);
         y += 32;
     }
-    y = wrap("Lower latitudes gain more of Earth's 465 m/s equatorial rotation speed.", rx, y + 10, colW, 13, col::faint) + 22;
+    y += 18;
     // ---- sound: effects, and the music (its own switch and volume)
     text("SOUND", rx, y, 13, col::dim, true);
     y += 24;
@@ -440,8 +440,7 @@ void settingsModal(App& app) {
          rx, y, 13, col::dim);
     y += 20;
     text(trf("Planet surface cache (GPU): {0} MB", std::to_string(gfx::bakedFieldBytes() / mem::MB)), rx, y, 13, col::dim);
-    y += 20;
-    y = wrap("Caches are released automatically before the limit is reached, so the game does not slow down from paging.", rx, y, colW, 13, col::faint) + 22;
+    y += 28;
     // ---- controls
     text("CONTROLS", rx, y, 13, col::dim, true);
     y += 24;
@@ -453,8 +452,7 @@ void settingsModal(App& app) {
         std::filesystem::create_directories(d, ec);
         winshell::openFolder(d);
     }
-    y += 44;
-    y = wrap(trf("Screenshots ({0}) are saved as PNG files.", keys::label(keys::A::Screenshot)), rx, y, colW, 13, col::faint) + 20;
+    y += 54;
     // ---- saving: the autosave interval of the map being played
     text("SAVING", rx, y, 13, col::dim, true);
     y += 24;
@@ -470,8 +468,7 @@ void settingsModal(App& app) {
             app.autosaveMin = MIN[hit];
             savePrefs(app);
         }
-        y = wrap("The map is also saved when you go to the main menu or the factory, and you are asked before quitting with unsaved changes.",
-                 rx, y - 4, colW, 13, col::faint) + 20;
+        y += 12;
     }
     // ---- rendering: physically based shading, off by default (heavy)
     text("RENDERING", rx, y, 13, col::dim, true);
@@ -483,19 +480,16 @@ void settingsModal(App& app) {
             if (on && !app.physicalShading) app.setStatus(tr("Physically based shading is not available on this graphics driver"));
             savePrefs(app);
         }
-        y = wrap("GGX materials with Fresnel reflection, a sky computed from Rayleigh / Mie scattering, aerial perspective and sunlight reddened by the air. Needs a strong GPU.",
-                 rx, y + 36, colW, 13, col::faint);
+        y += 40;
         // detail of the physically based mode: realistic shadows (shadow maps)
         if (app.physicalShading) {
-            y += 10;
             bool sh = app.realShadows;
             if (toggle({rx, y, colW, 32}, "Realistic shadows (heavy)", sh)) {
                 app.realShadows = gfx::setShadows(sh, app.shadowQuality) && sh;
                 if (sh && !app.realShadows) app.setStatus(tr("Realistic shadows are not available on this graphics driver"));
                 savePrefs(app);
             }
-            y = wrap("Shadows of the vessels, the pad and the bases cast by the sun, on the ground and on each other. Their edges are as soft as the sun's disc makes them: sharp where a part touches the ground, blurred far from it.",
-                     rx, y + 36, colW, 13, col::faint) + 8;
+            y += 40;
             if (app.realShadows) {
                 int hit = chipRow(rx, y, "Shadow resolution", {"2048", "4096"}, app.shadowQuality);
                 if (hit >= 0) {
@@ -506,15 +500,13 @@ void settingsModal(App& app) {
             }
         }
         // Beta: realistic PBR craft textures, Earthshine IBL and exterior hardware detail
-        y += 12;
         bool ct = app.craftTextures;
         if (toggle({rx, y, colW, 32}, "Realistic craft textures (Beta)", ct)) {
             app.craftTextures = gfx::setCraftTextures(ct, app.craftTexQuality) && ct;
             if (ct && !app.craftTextures) app.setStatus(tr("Realistic craft textures could not be loaded"));
             savePrefs(app);
         }
-        y = wrap("High-resolution PBR surface maps (albedo, normal, roughness/metallic) modelled on real rockets and spacecraft, with Earthshine reflections, external raceways, and engine plumbing. Best paired with physically based shading.",
-                 rx, y + 36, colW, 13, col::faint) + 8;
+        y += 40;
         if (app.craftTextures) {
             int hit = chipRow(rx, y, "Texture resolution", {"1024", "2048"}, app.craftTexQuality);
             if (hit >= 0) {
@@ -524,24 +516,21 @@ void settingsModal(App& app) {
             }
         }
         // HDR bloom + auto-exposure eye adaptation
-        y += 10;
         bool hb = app.hdrBloom;
         if (toggle({rx, y, colW, 32}, "HDR bloom & auto-exposure", hb)) {
             app.hdrBloom = gfx::setHdrBloom(hb) && hb;
             savePrefs(app);
         }
-        y = wrap("Soft highlight bloom around engine plumes, sun glints, floodlights and entry plasma, with automatic exposure between bright dayside and dark space.",
-                 rx, y + 36, colW, 13, col::faint) + 4;
+        y += 40;
     }
     // ---- about: version, data credits and the licences of the libraries
-    y += 22;
+    y += 14;
     text("ABOUT", rx, y, 13, col::dim, true);
     y += 24;
     text(trf("Version {0}", APP_VERSION), rx, y, 14, col::text);
     y += 26;
     if (button({rx, y, colW, 38}, "Credits and licences", false, true, Icon::Book)) app.creditsOpen = true;
-    y = wrap("Surface maps and star data from NASA, the USGS, ESA and others, and the open-source libraries Astraum is built with.",
-             rx, y + 46, colW, 13, col::faint);
+    y += 46;
     contentH = std::max(leftEnd, y) + 16 - (area.y - scrollOff);
     endScroll();
 }
