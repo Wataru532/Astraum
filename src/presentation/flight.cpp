@@ -2597,39 +2597,77 @@ void baseNavPanel(App& app, Vessel& av) {
     switch (g.mode) {
     case BaseMode::EnRouteBody: {
         const mission::Plan& m = g.transfer;
-        title = trf("Destination base: {0} ({1})", sb->name, tr(W.U.bodies[sb->body].name));
-        kv("Distance", formatDist(g.distBase));
-        if (m.phase == mission::Phase::Prelaunch) {
-            if (m.tLaunch >= 0) {
-                kv("Window opens", m.tLaunch - now > 30 ? formatTime(m.tLaunch - now) : tr("Launch now"),
-                   m.tLaunch - now > 30 ? col::text : col::good);
-                if (m.tLaunch - now > 60) { btns |= B_WARP_WIN; warpToTime = m.tLaunch - 20; }
+        auto burnTitle = [&](const char* what, const char* dvFmt) {
+            double dt = m.tBurn - now;
+            if (dt > 1) title = trf(what, formatTime(dt));
+            else {
+                title = trf("Burn now  ·  {0} left", fmt(dvFmt, m.dv));
+                titleC = burnC;
             }
+        };
+        if (m.phase == mission::Phase::Message) {
+            title = tr("No plan");
+        } else if (m.phase == mission::Phase::Prelaunch) {
+            if (m.tLaunch < 0) title = tr("Launch any time");
+            else if (m.tLaunch - now > 30) title = trf(m.transferWindow ? "Transfer window in {0}" : "Launch window in {0}", formatTime(m.tLaunch - now));
+            else {
+                title = tr("Launch now");
+                titleC = col::good;
+            }
+            if (m.tLaunch >= 0) kv(m.transferWindow ? "Window opens" : "Lift-off", formatDate(m.tLaunch));
             kv("Parking orbit", formatDist(m.parkAlt));
+            kv("Distance", formatDist(g.distBase));
+            if (m.tLaunch >= 0 && m.tLaunch - now > 60) { btns |= B_WARP_WIN; warpToTime = m.tLaunch - 20; }
             btns |= B_ASCENT;
         } else if (m.phase == mission::Phase::Ascent) {
+            title = trf("Climbing to a {0} parking orbit", formatDist(m.parkAlt));
             kv("Apoapsis", m.ap >= 0 ? formatDist(m.ap) : tr("escape"));
             kv("Periapsis", formatDist(m.pe), m.pe < 0 ? col::warn : col::text);
+            kv("Distance", formatDist(g.distBase));
             btns |= B_ASCENT;
-        } else if (m.phase == mission::Phase::Departure || m.phase == mission::Phase::Arrival) {
+        } else if (m.phase == mission::Phase::Departure) {
             if (m.tBurn >= 0) {
                 double dt = m.tBurn - now;
-                kv(dt > 1 ? tr("Burn") : tr("Burn now"), dt > 1 ? trf("in {0}", formatTime(dt)) : fmt("%.0f m/s", m.dv), burnC);
+                burnTitle(m.correction ? "Course correction in {0}" : "Departure burn in {0}", "%.0f m/s");
                 kv("Velocity change", fmt("%.0f m/s", m.dv), burnC);
+                if (m.tWindow > now + 600) kv("Transfer window", trf("in {0}", formatTime(m.tWindow - now)));
+                if (m.tArrive > 0) kv("Flight time", formatTime(m.tArrive - std::max(now, m.tBurn)));
                 btns |= B_BURN;
                 if (dt > 90) { btns |= B_WARP_BURN; warpToTime = m.tBurn - 60; }
+            } else {
+                title = trf("Destination base: {0} ({1})", sb->name, tr(W.U.bodies[sb->body].name));
             }
+            kv("Distance", formatDist(g.distBase));
+        } else if (m.phase == mission::Phase::Arrival) {
+            if (m.tBurn >= 0) {
+                double dt = m.tBurn - now;
+                burnTitle("Capture burn in {0}", "%.0f m/s");
+                kv("Velocity change (retrograde)", fmt("%.0f m/s", m.dv), burnC);
+                btns |= B_BURN;
+                if (dt > 90) { btns |= B_WARP_BURN; warpToTime = m.tBurn - 60; }
+            } else {
+                title = tr("Arriving");
+            }
+            kv("Periapsis", formatDist(m.pe), m.impact ? col::warn : col::text);
+            kv("Distance", formatDist(g.distBase));
         } else if (m.phase == mission::Phase::Transfer) {
             if (m.encounter) {
-                kv("Encounter", trf("in {0}", formatTime(m.tEncounter - now)));
+                title = trf("Encounter with {0} in {1}", tr(W.U.bodies[m.goal >= 0 ? m.goal : sb->body].name), formatTime(m.tEncounter - now));
                 kv("Periapsis there", m.encPe < 0 ? tr("IMPACT") : formatDist(m.encPe), m.impact ? col::warn : col::good);
                 if (m.tEncounter - now > 120) { btns |= B_WARP_ENC; warpToTime = m.tEncounter + 30; }
             } else if (m.tBurn >= 0) {
                 double dt = m.tBurn - now;
-                kv("Course correction", dt > 1 ? trf("in {0}", formatTime(dt)) : fmt("%.1f m/s", m.dv), burnC);
+                burnTitle("Course correction in {0}", "%.1f m/s");
+                kv("Velocity change", fmt("%.1f m/s", m.dv), burnC);
                 btns |= B_BURN;
                 if (dt > 90) { btns |= B_WARP_BURN; warpToTime = m.tBurn - 60; }
+            } else {
+                title = tr("Coasting");
             }
+            kv("Distance", formatDist(g.distBase));
+        } else {
+            title = trf("Destination base: {0} ({1})", sb->name, tr(W.U.bodies[sb->body].name));
+            kv("Distance", formatDist(g.distBase));
         }
         break;
     }
@@ -2721,21 +2759,23 @@ void baseNavPanel(App& app, Vessel& av) {
     for (const char* l : btnLabels)
         if (measure(tr(l), 16).x + 26 + 30 > halfW) stackBtns = true;
     int nBtnRows = btnLabels.empty() ? 0 : (stackBtns ? (int)btnLabels.size() : 1);
-    r.height = 38 + 26 + rows.size() * 21 + (showThrottle ? 14 : 0) + (nBtnRows > 0 ? 44 + (nBtnRows - 1) * 38 : 0) +
+    r.height = 38 + 28 + rows.size() * 21 + (showThrottle ? 14 : 0) + (nBtnRows > 0 ? 44 + (nBtnRows - 1) * 38 : 0) +
                (needIgnite ? 21 : 0) + (needLegs ? 21 : 0) + hintH + 8;
     panel(r);
     float y = r.y + 12;
     text("BASE LANDING", r.x + 16, y, 13, col::dim, true);
-    ensureGlyphs(sb->name);
-    std::string sbn = fitRaw(sb->name, r.width - 178, 13, true);
+    std::string headerTarget = sb->name + " (" + tr(W.U.bodies[sb->body].name) + ")";
+    ensureGlyphs(headerTarget);
+    std::string sbn = fitRaw(headerTarget, r.width - 178, 13, true);
     textRaw(sbn, r.x + r.width - 50 - measure(sbn, 13, true).x, y, 13, col::accent, true);
     if (iconButton({r.x + r.width - 42, r.y + 6, 30, 28}, Icon::Close)) {
         navOpen = false;
         return;
     }
     y += 26;
-    text(fit(title, w, 15, true), r.x + 16, y, 15, titleC, true);
-    y += 26;
+    float titleSz = (measure(title, 17, true).x <= w) ? 17.0f : 15.0f;
+    text(fit(title, w, titleSz, true), r.x + 16, y, titleSz, titleC, true);
+    y += 28;
     for (const Row& rw : rows) {
         text(rw.k, r.x + 16, y, 13, col::dim);
         textR(rw.v, r.x + r.width - 16, y, 13, rw.c, true);

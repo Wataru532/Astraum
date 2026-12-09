@@ -5507,6 +5507,46 @@ bool baseTestStep(App& app) {
     }
     if (T.frames == 34) {
         check(!IsWindowState(FLAG_BORDERLESS_WINDOWED_MODE) && !app.fullscreen, "F11 again: back to the window");
+        // Verify "Burn now" i18n in JA and DE
+        {
+            int curLang = i18n::lang();
+            i18n::setLang(i18n::JA);
+            std::string ja = i18n::tr("Burn now");
+            i18n::setLang(i18n::DE);
+            std::string de = i18n::tr("Burn now");
+            i18n::setLang(curLang);
+            check(ja != "Burn now" && !ja.empty() && de != "Burn now" && !de.empty(), "Burn now translates in JA and DE");
+        }
+        // EnRouteBody Departure "Burn now" UI check (Earth LEO -> Moonbase1)
+        {
+            int earth = W.U.find("Earth"), moon = W.U.find("Moon");
+            Craft ml = craftFromDesign(moduleLander({"hab_module", "isru_plant", "surface_power"}));
+            W.launchAircraft(ml, moon);
+            int mbIdx = buildBase(W, W.active, "Moonbase1");
+            W.settings.launchBase = 0;
+            int orbIdx = W.launchInOrbit(craftFromDesign(builtinTemplates()[0]), -1, 0);
+            if (mbIdx >= 0 && orbIdx >= 0) {
+                Vessel& ov = W.vessels[orbIdx];
+                ov.targetBase = W.bases[mbIdx].id;
+                W.active = orbIdx;
+                mission::Plan mp = mission::compute(W, ov, moon);
+                if (mp.tBurn > W.t && mp.tBurn - W.t < 7200.0) {
+                    keplerPropagate(ov.r, ov.v, W.U.bodies[earth].GM, mp.tBurn - W.t);
+                    W.t = mp.tBurn;
+                    W.refreshStates();
+                }
+                navg::BaseGuidance bg = navg::computeBase(W, ov, W.bases[mbIdx]);
+                check(ov.ref == earth && bg.mode == navg::BaseMode::EnRouteBody &&
+                          bg.transfer.phase == mission::Phase::Departure && bg.tBurn - W.t <= 1.0 && bg.dv > 1000.0,
+                      "Earth LEO to Moon base reaches EnRouteBody Departure Burn now state");
+                flightOnEnter(app);
+                flightDebugNav(true);
+            }
+        }
+        return true;
+    }
+    if (T.frames == 37) {
+        shot("57_base_nav_burn_now.png");
         std::fprintf(T.log, "basetest: %s (%d failed)\n", bad ? "FAIL" : "all ok", bad);
         return false;
     }

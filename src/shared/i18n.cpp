@@ -2091,6 +2091,7 @@ const E TABLE[] = {
      "SAS 噴射に姿勢を合わせ、推奨スロットルに従って着陸地点へ減速進入してください。",
      "Entlang SAS Brennen steuern und dem empfohlenen Schub folgen, um in die Landezone abzubremsen."},
     {"LZ", "着陸地点", "LZ"},
+    {"Burn now", "今すぐ噴射", "Jetzt brennen"},
     {"Stop navigating", "ナビ終了", "Navigation beenden"},
     {"Navigating", "ナビ中", "Aktiv"},
     {"Predicted touchdown", "予測着陸地点", "Erwarteter Aufsetzpunkt"},
