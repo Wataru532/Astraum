@@ -494,7 +494,10 @@ void settingsModal(App& app) {
                 int hit = chipRow(rx, y, "Shadow resolution", {"2048", "4096"}, app.shadowQuality);
                 if (hit >= 0) {
                     app.shadowQuality = hit;
-                    gfx::setShadows(app.realShadows, hit);
+                    if (!gfx::setShadows(app.realShadows, hit)) {
+                        app.realShadows = false;
+                        app.setStatus(tr("Realistic shadows are not available on this graphics driver"));
+                    }
                     savePrefs(app);
                 }
             }
@@ -511,7 +514,10 @@ void settingsModal(App& app) {
             int hit = chipRow(rx, y, "Texture resolution", {"1024", "2048"}, app.craftTexQuality);
             if (hit >= 0) {
                 app.craftTexQuality = hit;
-                gfx::setCraftTextures(app.craftTextures, hit);
+                if (!gfx::setCraftTextures(app.craftTextures, hit)) {
+                    app.craftTextures = false;
+                    app.setStatus(tr("Realistic craft textures could not be loaded"));
+                }
                 savePrefs(app);
             }
         }
@@ -630,12 +636,18 @@ void menuFrame_(App& app) {
     drawMenuBackground(app);
     ui::setInputBlocked(app.settingsOpen || !app.crashReport.empty() || tut::menuOpen || app.newMapOpen || app.loadMapOpen);
     float SW = ui::SW(), SH = ui::SH();
-    float x = SW * 0.08f, y = SH * 0.22f;
+    int nBtns = app.gameStarted ? 7 : 6;
+    float btnStep = SH < 820.0f ? 52.0f : 62.0f;
+    float btnH = SH < 820.0f ? 44.0f : 50.0f;
+    float x = SW * 0.08f, y = std::clamp(SH * 0.18f, 32.0f, SH * 0.22f);
+    if (y + 130.0f + nBtns * btnStep > SH - 28.0f) {
+        y = std::max(24.0f, SH - 28.0f - 130.0f - nBtns * btnStep);
+    }
     icon(Icon::Rocket, {x, y + 6, 42, 42}, col::accent);
     text("ASTRAUM", x + 58, y, 52, col::text, true);
     wrap("Design spacecraft. Fly them with real orbital mechanics. Explore the Solar System and the nearest stars.",
          x + 2, y + 70, std::min(SW * 0.6f, 900.0f), 17, col::dim);
-    y += 130;
+    y += 126;
     // the maps on disk (looked up again now and then: cheap, and new saves appear)
     static double mapsChecked = -10;
     static bool hasMaps = false;
@@ -644,7 +656,7 @@ void menuFrame_(App& app) {
         hasMaps = !listMaps(app).empty();
     }
     if (app.gameStarted) {
-        if (primaryButton({x, y, 280, 50}, "Resume", Icon::Play)) {
+        if (primaryButton({x, y, 280, btnH}, "Resume", Icon::Play)) {
             app.screen = app.world.activeVessel() ? Screen::Flight : Screen::Factory;
             if (app.screen == Screen::Flight) flightOnEnter(app);
         }
@@ -652,39 +664,49 @@ void menuFrame_(App& app) {
         std::string mn = !app.mapPath.empty() ? app.world.mapName : (tut::active() ? tr("Tutorial") : std::string());
         if (!mn.empty()) {
             ensureGlyphs(mn);
-            text(fit(trf("Map: {0}", mn), 360, 14), x + 296, y + 16, 14, col::dim);
+            text(fit(trf("Map: {0}", mn), 360, 14), x + 296, y + (btnH - 18) * 0.5f, 14, col::dim);
         }
-        y += 62;
+        y += btnStep;
     }
-    if (app.gameStarted ? button({x, y, 280, 50}, "New game", false, true, Icon::Plus)
-                        : primaryButton({x, y, 280, 50}, "New game", Icon::Plus))
+    if (app.gameStarted ? button({x, y, 280, btnH}, "New game", false, true, Icon::Plus)
+                        : primaryButton({x, y, 280, btnH}, "New game", Icon::Plus))
         app.newMapOpen = true; // (named first: every new game is a map of its own)
-    y += 62;
-    if (button({x, y, 280, 50}, "Tutorials", false, true, Icon::Book)) tut::menuOpen = true;
-    y += 62;
-    if (button({x, y, 280, 50}, "Load saved game", false, hasMaps, Icon::Folder)) app.loadMapOpen = true;
-    y += 62;
-    if (button({x, y, 280, 50}, "CAD Designer", false, true, Icon::Cube)) {
+    y += btnStep;
+    if (button({x, y, 280, btnH}, "Tutorials", false, true, Icon::Book)) tut::menuOpen = true;
+    y += btnStep;
+    if (button({x, y, 280, btnH}, "Load saved game", false, hasMaps, Icon::Folder)) app.loadMapOpen = true;
+    y += btnStep;
+    if (button({x, y, 280, btnH}, "CAD Designer", false, true, Icon::Cube)) {
         if (app.craft.comps.empty()) app.craft = builtinCrafts()[0];
         app.screen = Screen::CAD;
     }
-    y += 62;
-    if (button({x, y, 280, 50}, "Settings", false, true, Icon::Gear)) app.settingsOpen = true;
-    y += 62;
-    if (button({x, y, 280, 50}, "Quit", false, true, Icon::Exit)) app.quit = true;
+    y += btnStep;
+    if (button({x, y, 280, btnH}, "Settings", false, true, Icon::Gear)) app.settingsOpen = true;
+    y += btnStep;
+    if (button({x, y, 280, btnH}, "Quit", false, true, Icon::Exit)) app.quit = true;
+    float btnBottom = y + btnH;
 
-    // feature card
-    Rectangle card{x, SH - 190, 700, 150};
-    panel(card, Color{14, 18, 26, 200}, 12);
-    text("SIMULATION", card.x + 18, card.y + 14, 13, col::dim, true);
-    const char* lines[] = {
-        "N-body gravity on Keplerian rails  ·  sphere-of-influence transitions  ·  time warp to x100,000,000",
-        "Rotating atmospheres, drag and entry heating  ·  pressure-dependent engine Isp  ·  staging",
-        "Batteries, solar panels (1/r²), RTGs, fission reactors, ion thrusters and solar sails",
-        "Solar System (30 bodies) + Alpha Centauri A/B, Proxima Centauri and Barnard's Star",
-    };
-    for (int i = 0; i < 4; i++) text(fit(lines[i], card.width - 36, 14), card.x + 18, card.y + 40 + i * 24, 14, Color{200, 210, 225, 255});
-    if (GetTime() - app.statusTime < 4.0 && !app.status.empty()) text(app.status, x, y + 64, 15, col::warn);
+    // feature card: place below the menu buttons if room allows, otherwise beside them so it never covers Quit/Settings
+    Rectangle card{x, SH - 190, std::min(700.0f, SW - x - 24.0f), 150};
+    bool drawCard = true;
+    if (card.y < btnBottom + 16.0f) {
+        float rxCard = x + 312.0f;
+        float rwCard = std::min(700.0f, SW - rxCard - 24.0f);
+        if (rwCard >= 420.0f) card = {rxCard, SH - 190, rwCard, 150};
+        else drawCard = false;
+    }
+    if (drawCard) {
+        panel(card, Color{14, 18, 26, 200}, 12);
+        text("SIMULATION", card.x + 18, card.y + 14, 13, col::dim, true);
+        const char* lines[] = {
+            "N-body gravity on Keplerian rails  ·  sphere-of-influence transitions  ·  time warp to x100,000,000",
+            "Rotating atmospheres, drag and entry heating  ·  pressure-dependent engine Isp  ·  staging",
+            "Batteries, solar panels (1/r²), RTGs, fission reactors, ion thrusters and solar sails",
+            "Solar System (30 bodies) + Alpha Centauri A/B, Proxima Centauri and Barnard's Star",
+        };
+        for (int i = 0; i < 4; i++) text(fit(lines[i], card.width - 36, 14), card.x + 18, card.y + 40 + i * 24, 14, Color{200, 210, 225, 255});
+    }
+    if (GetTime() - app.statusTime < 4.0 && !app.status.empty()) text(app.status, x, std::min(btnBottom + 14.0f, SH - 28.0f), 15, col::warn);
     std::string df = trf("Data folder: {0}", app.dataDir);
     text(df, SW - measure(df, 12).x - 16, SH - 24, 12, col::faint);
     ui::setInputBlocked(false);

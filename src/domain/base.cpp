@@ -325,8 +325,14 @@ int buildBase(World& W, int vi, const std::string& name) {
             dirToLatLon(norm(up + e * (-40.0 / R) + n * (50.0 / R)), b.lat, b.lon);
         }
         b.founded = W.t;
-        std::string cleanName = cleanLineText(name, 48);
-        b.name = cleanName.empty() ? defaultBaseName(W, v.ref) : cleanName;
+        // Strip control characters and outer spaces before falling back to the body-based default name
+        // (cleanLineText returns "Unnamed" for empty input, so check the sanitized content first)
+        std::string rawTrim;
+        for (unsigned char ch : name)
+            if (ch >= 0x20 && ch != 0x7F) rawTrim += (char)ch;
+        size_t ns = rawTrim.find_first_not_of(' '), ne = rawTrim.find_last_not_of(' ');
+        std::string trimmedName = ns == std::string::npos ? std::string() : rawTrim.substr(ns, ne - ns + 1);
+        b.name = trimmedName.empty() ? defaultBaseName(W, v.ref) : cleanLineText(trimmedName, 48);
         placeModule(b, {ModuleKind::Comms});
         W.bases.push_back(b);
         idx = (int)W.bases.size() - 1;
@@ -348,6 +354,7 @@ int buildBase(World& W, int vi, const std::string& name) {
         if (std::fabs(d) > 1e-6) W.moveLanded(o, norm(o.landPos) * d);
     }
     W.unloadComponents(vi, p.comps);
+    W.editRev++;
     if (p.joins < 0) W.toast(trf("Base founded: {0} on {1}", b.name, tr(bodyName)), {120, 220, 160, 255});
     else W.toast(trf("{0} modules added to {1}", std::to_string(p.modules.size()), b.name), {120, 220, 160, 255});
     if (padNow) W.toast(trf("{0} can now launch rockets: its launch pad is ready", b.name), {120, 220, 160, 255});

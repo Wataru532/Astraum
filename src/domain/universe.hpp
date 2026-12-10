@@ -23,6 +23,7 @@ struct Body {
     // rotation
     Mat3d poleFrame;        // body equatorial frame (W = 0) -> inertial
     double rotRate = 0, W0 = 0;
+    bool syncRotation = false; // tidally locked: rotRate set to mean motion n in Universe::init()
     // atmosphere
     double atmRho0 = 0, atmH = 1, atmP0 = 0, atmTop = 0;
     Vec3f atmColor{0, 0, 0};

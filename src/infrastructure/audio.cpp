@@ -458,7 +458,7 @@ void play(Ev e, float gain) {
 void setMusic(bool on, float volume) {
     std::lock_guard<std::mutex> lk(g_bgmMx);
     g_bgm.on = on;
-    g_bgm.volume = std::clamp(volume, 0.0f, 1.0f);
+    g_bgm.volume = std::isfinite(volume) ? std::clamp(volume, 0.0f, 1.0f) : 0.0f;
     if (!on && g_bgm.playing >= 0) {
         StopMusicStream(g_bgm.tracks[g_bgm.playing]);
         g_bgm.last = g_bgm.playing;
@@ -481,7 +481,7 @@ void update(float dt) {
     if (!g_ready) return;
     std::lock_guard<std::mutex> lk(g_bgmMx);
     if (g_bgm.tracks.empty() || g_bgm.paused) return;
-    dt = std::clamp(dt, 0.0f, 0.25f);
+    dt = std::isfinite(dt) ? std::clamp(dt, 0.0f, 0.25f) : 0.0f;
     Bgm& b = g_bgm;
     if (b.playing >= 0) {
         Music& m = b.tracks[b.playing];

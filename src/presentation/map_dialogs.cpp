@@ -129,10 +129,11 @@ void newMapModal(App& app) {
     text("Map name", r.x + 24, r.y + 66, 13, col::dim, true);
     textInput({r.x + 24, r.y + 88, r.width - 48, 40}, g_newName, 90, 7301);
     bool ok = !trimmed(g_newName).empty();
+    bool keysOk = !ui::blockAll();
     bool create = primaryButton({r.x + r.width - 184, r.y + r.height - 60, 160, 40}, "Create", Icon::Check, ok) ||
-                  (ok && (IsKeyPressed(KEY_ENTER) || IsKeyPressed(KEY_KP_ENTER)));
+                  (keysOk && ok && (IsKeyPressed(KEY_ENTER) || IsKeyPressed(KEY_KP_ENTER)));
     bool cancel = button({r.x + r.width - 344, r.y + r.height - 60, 148, 40}, "Cancel") ||
-                  iconButton({r.x + r.width - 48, r.y + 16, 32, 32}, Icon::Close) || (IsKeyPressed(KEY_ESCAPE) && !ui::keyboardCaptured());
+                  iconButton({r.x + r.width - 48, r.y + 16, 32, 32}, Icon::Close) || (keysOk && IsKeyPressed(KEY_ESCAPE) && !ui::keyboardCaptured());
     if (create) {
         cancelEdit();
         app.newMapOpen = false;

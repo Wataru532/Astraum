@@ -198,7 +198,7 @@ void habDome(const DrawCtx& c, const BaseLook& L) {
         box(c, Mat3d{}, {13.05, 0, 1.55}, 0.25, 1.6, 2.4, B_DARK);
         box(c, Mat3d{}, {13.15, 0.95, 2.9}, 0.12, 0.3, 0.2, Color{120, 255, 150, 255}, 0.4f + 2 * L.night);
         cyl(c, 6.4, 1.0, 1.7, 1.4, B_PANEL);
-        cyl(c, 7.35, 0.25, 1.35, 1.1, B_WIN, L.winEm());
+        cyl(c, 7.35, 0.25, 1.35, 1.1, B_WIN, 0, 0, L.winEm());
     }
     {
         FinScope f(FIN_METAL);
@@ -260,7 +260,7 @@ void habTower(const DrawCtx& c, const BaseLook& L) {
             box(c, rotZ(a) * rotY(-std::atan((rb - rt) / H)), {std::cos(a) * r, std::sin(a) * r, z}, 0.35, 0.75, 6.0, B_WIN, L.winEm());
         }
         FinScope f(FIN_PAINT);
-        cyl(c, H - 1.4, 0.5, rt + 0.12, rt + 0.1, B_WIN, L.winEm());
+        cyl(c, H - 1.4, 0.5, rt + 0.12, rt + 0.1, B_WIN, 0, 0, L.winEm());
         box(c, Mat3d{}, {rb + 1.8, 0, 1.4}, 4.0, 3.2, 2.8, B_PANEL);
         box(c, Mat3d{}, {rb + 3.85, 0, 1.25}, 0.2, 1.4, 2.3, B_DARK);
         box(c, Mat3d{}, {rb + 1.8, 0, 2.9}, 4.2, 3.4, 0.2, B_YELLOW);

@@ -684,12 +684,14 @@ bool pointInShape(const Component& k, const Vec3d& pc, double tol) {
     case Shape::Wedge: return std::fabs(p.x) <= d.x / 2 + tol && std::fabs(p.y) <= d.y / 2 + tol && std::fabs(p.z) <= d.z / 2 + tol;
     case Shape::Ellipsoid: {
         double a = d.x + tol, b = d.y + tol, c = d.z + tol;
+        if (a <= 1e-9 || b <= 1e-9 || c <= 1e-9) return false;
         return p.x * p.x / (a * a) + p.y * p.y / (b * b) + p.z * p.z / (c * c) <= 1;
     }
     case Shape::Cylinder: {
         if (std::fabs(p.z) > d.z / 2 + tol) return false;
         double t = std::clamp((p.z + d.z / 2) / std::max(d.z, 1e-9), 0.0, 1.0);
         double r = d.x + (d.y - d.x) * t + tol;
+        if (r <= 1e-9) return false;
         return p.x * p.x + p.y * p.y <= r * r;
     }
     case Shape::Loft: {
@@ -709,6 +711,7 @@ bool pointInShape(const Component& k, const Vec3d& pc, double tol) {
         }
         double n = 2.0 + 2.5 * std::clamp(k.boxy, 0.0, 1.0);
         double ax = 0.5 * f * d.x + tol, ay = 0.5 * f * d.y * (1 - std::fabs(yc)) + tol;
+        if (ax <= 1e-9 || ay <= 1e-9) return false;
         double y = p.y - yc * 0.5 * d.y;
         return std::pow(std::fabs(p.x) / ax, n) + std::pow(std::fabs(y) / ay, n) <= 1;
     }
@@ -908,9 +911,11 @@ void computeCompPhys(const Component& c, CompPhys& o) {
     if (c.func != Func::Command && c.func != Func::Battery) o.batteryJ = 0;
     if (c.func != Func::Solar) o.solarArea = 0;
     if (c.func != Func::RTG && c.func != Func::Reactor) o.genW = 0;
-    if (c.func != Func::Command && c.func != Func::CMG) { o.torque = 0; o.drawW = c.func == Func::Command ? o.drawW : 0; }
-    if (c.func == Func::Command && def) o.drawW = def->drawW;
-    if (c.func == Func::CMG && def) o.drawW = def->drawW;
+    if (c.func != Func::Command && c.func != Func::CMG) {
+        o.torque = 0;
+        if (!(def && def->kind == PK::Antenna && def->drawW > 0)) o.drawW = 0;
+    }
+    if ((c.func == Func::Command || c.func == Func::CMG || (def && def->kind == PK::Antenna)) && def) o.drawW = def->drawW;
     if (c.func != Func::Sail) o.sailArea = 0;
     if (c.func != Func::Parachute) o.chuteCdA = 0;
     if (c.func != Func::Command) o.crew = 0;
@@ -950,10 +955,11 @@ void outlinePoints(const Component& k, std::vector<Vec3d>& out, int ring) {
             for (int a = 0; a < ring; a++) out.push_back(k.pos + R * Vec3d{r * std::cos(a * TAU / ring), r * std::sin(a * TAU / ring), z});
         }
     } else if (k.shape == Shape::Ellipsoid || k.shape == Shape::Loft) {
+        Vec3d rad = k.shape == Shape::Loft ? k.dims * 0.5 : k.dims;
         for (int j = 0; j <= 6; j++)
             for (int a = 0; a < ring; a++) {
                 double th = PI * j / 6, ph = TAU * a / ring;
-                out.push_back(k.pos + R * Vec3d{k.dims.x * std::sin(th) * std::cos(ph), k.dims.y * std::sin(th) * std::sin(ph), k.dims.z * std::cos(th)});
+                out.push_back(k.pos + R * Vec3d{rad.x * std::sin(th) * std::cos(ph), rad.y * std::sin(th) * std::sin(ph), rad.z * std::cos(th)});
             }
     } else {
         Vec3d he = shapeHalfExtent(k.shape, k.dims);
@@ -998,11 +1004,8 @@ Component stowedWheel(const Component& c) {
     Quatd qs = (turn * q).normalized();
     double tyre = c.def >= 0 && c.def < (int)CATALOG.defs.size() ? CATALOG.defs[c.def].diam * 0.5 : 0.35;
     f.pos = hinge - qs.rotate(Vec3d{0, 0, c.dims.z / 2}) - dD * (tyre + 0.05);
-    // back to Euler angles (as the CAD stores them): through the matrix
-    Mat3d R = qs.toMat();
-    double ry = std::asin(clampd(-R.m[2][0], -1, 1));
-    double rx = std::atan2(R.m[2][1], R.m[2][2]), rz = std::atan2(R.m[1][0], R.m[0][0]);
-    f.rotDeg = {rx / DEG, ry / DEG, rz / DEG};
+    // back to Euler angles (as the CAD stores them): gimbal-lock safe conversion
+    f.rotDeg = eulerDegOf(qs.toMat());
     return f;
 }
 
@@ -1020,8 +1023,7 @@ Component wheelAt(const Component& c, double t) {
     // (the lift into the bay grows over the last part of the travel)
     Vec3d lift = s.pos - (hinge - s.rot().rotate(Vec3d{0, 0, c.dims.z / 2}));
     f.pos = f.pos + lift * std::clamp((1 - t) * 2 - 1, 0.0, 1.0);
-    Mat3d R = q.toMat();
-    f.rotDeg = {std::atan2(R.m[2][1], R.m[2][2]) / DEG, std::asin(clampd(-R.m[2][0], -1, 1)) / DEG, std::atan2(R.m[1][0], R.m[0][0]) / DEG};
+    f.rotDeg = eulerDegOf(q.toMat());
     return f;
 }
 
@@ -1457,9 +1459,21 @@ CraftStats analyzeCraft(const Craft& craft, const AeroTable* aero) {
     }
     st.dry = toMassProps(dryAll);
     st.wet = toMassProps(wetAll);
-    // stage-by-stage burn (stage k engines burn stage k tanks; stage k parts drop afterwards)
+    // stage-by-stage burn (matches sim.cpp: parallel fireFrom engines, intermediate drop tanks, cargo bay isolation)
+    bool hasBay = false;
+    for (int i = 0; i < n; i++)
+        if (comps[i].func == Func::CargoBay) hasBay = true;
+    auto isCargo = [&](const Component& c) { return hasBay && c.cargo != 0 && c.func != Func::CargoBay; };
+    auto groupHasEng = [&](int g) {
+        for (int i = 0; i < n; i++) {
+            const Component& c = comps[i];
+            if (c.stage == g && !isCargo(c) && (c.func == Func::Engine || c.func == Func::Jet || c.func == Func::Rotor)) return true;
+        }
+        return false;
+    };
     std::vector<double> prop(n);
     for (int i = 0; i < n; i++) prop[i] = ph[i].propCap * (comps[i].func == Func::Tank ? comps[i].fill : 1.0);
+    std::vector<bool> engFedEarlier(n, false);
     for (int sidx = 0; sidx <= maxStage; sidx++) {
         CraftStage cs;
         cs.stage = sidx;
@@ -1471,42 +1485,87 @@ CraftStats analyzeCraft(const Craft& craft, const AeroTable* aero) {
         }
         MassProps mp = toMassProps(M);
         cs.massStart = mp.mass;
-        double tank[PROP_N] = {0};
-        bool hasTank[PROP_N] = {false};
-        struct E { int i; Prop p; double F, mdot, ispSL, ispVac; bool srb; };
+        struct E { int i; Prop p; double F, mdot, ispSL, ispVac; bool srb; int ownStage; };
         std::vector<E> engs;
         for (int i = 0; i < n; i++) {
-            if (comps[i].stage != sidx) continue;
-            if (comps[i].func == Func::Tank) { tank[(int)comps[i].prop] += prop[i]; hasTank[(int)comps[i].prop] = true; }
-            if (comps[i].func == Func::Engine && ph[i].thrustVac > 0) {
-                const PartDef& d = CATALOG.defs[comps[i].def];
-                E e{i, d.prop, ph[i].thrustVac, ph[i].thrustVac / (d.ispVac * G0), d.ispSL, d.ispVac, d.kind == PK::SRB};
+            const Component& c = comps[i];
+            if (isCargo(c)) continue;
+            bool fires = c.stage == sidx || (c.fireFrom >= 0 && c.fireFrom <= sidx && sidx < c.stage);
+            if (fires && c.func == Func::Engine && ph[i].thrustVac > 0) {
+                const PartDef& d = CATALOG.defs[c.def];
+                E e{i, d.prop, ph[i].thrustVac, ph[i].thrustVac / (d.ispVac * G0), d.ispSL, d.ispVac, d.kind == PK::SRB, c.stage};
                 engs.push_back(e);
                 cs.hasEngines = true;
                 cs.thrustVac += e.F;
                 cs.thrustTorqueAtStart += cross(ph[i].thrustPoint - mp.com, ph[i].thrustDir * e.F);
-                if (!e.srb && !hasTank[(int)d.prop]) {
-                    // checked after the loop
-                }
             }
         }
-        for (auto& e : engs)
-            if (!e.srb && !hasTank[(int)e.p])
+        auto groupPropAmt = [&](int g, Prop p) {
+            double s = 0;
+            for (int i = 0; i < n; i++)
+                if (comps[i].stage == g && !isCargo(comps[i]) && comps[i].func == Func::Tank && comps[i].prop == p) s += prop[i];
+            return s;
+        };
+        auto groupHasTank = [&](int g, Prop p) {
+            for (int i = 0; i < n; i++)
+                if (comps[i].stage == g && !isCargo(comps[i]) && comps[i].func == Func::Tank && comps[i].prop == p) return true;
+            return false;
+        };
+        auto feedGroups = [&](const E& e) {
+            std::vector<int> gs;
+            for (int g = sidx; g < e.ownStage; g++)
+                if (!groupHasEng(g)) gs.push_back(g);
+            gs.push_back(e.ownStage);
+            return gs;
+        };
+        for (auto& e : engs) {
+            if (e.srb) continue;
+            bool anyT = false;
+            for (int g : feedGroups(e)) anyT |= groupHasTank(g, e.p);
+            if (anyT) engFedEarlier[e.i] = true;
+            else if (e.ownStage == sidx && !engFedEarlier[e.i])
                 st.warnings.push_back(trf("Stage {0}: no {1} tank for its engine", std::to_string(sidx + 1), tr(propName(e.p))));
+        }
         double FSL = 0;
         for (auto& e : engs) FSL += e.F * std::max(0.0, e.ispSL) / e.ispVac;
         cs.twrSL = cs.massStart > 0 ? FSL / (cs.massStart * G0) : 0;
+        // If this stage itself carries propellant (SRBs or tanks used by firing engines), the stage separates once its own propellant is spent
+        bool stageHasOwnProp = false;
+        for (auto& e : engs) {
+            if (e.srb && e.ownStage == sidx && prop[e.i] > 1e-9) stageHasOwnProp = true;
+            if (!e.srb) {
+                for (int g : feedGroups(e))
+                    if (g == sidx && groupPropAmt(sidx, e.p) > 1e-9) stageHasOwnProp = true;
+            }
+        }
         double m = cs.massStart;
         std::vector<bool> on(engs.size(), true);
         for (int iter = 0; iter < 32; iter++) {
-            double mdotP[PROP_N] = {0};
+            if (stageHasOwnProp) {
+                double ownLeft = 0;
+                for (auto& e : engs) {
+                    if (e.srb && e.ownStage == sidx) ownLeft += prop[e.i];
+                    if (!e.srb) {
+                        for (int g : feedGroups(e))
+                            if (g == sidx) ownLeft += groupPropAmt(sidx, e.p);
+                    }
+                }
+                if (ownLeft <= 1e-9) break;
+            }
+            // Choose each engine's active feed group (drop tanks first, then own stage)
+            std::vector<int> srcGrp(engs.size(), -1);
+            std::map<std::pair<int, int>, double> drawRate; // (group, prop) -> total mdot
             double Ft = 0, Fsl = 0, md = 0;
             for (size_t k = 0; k < engs.size(); k++) {
                 if (!on[k]) continue;
                 auto& e = engs[k];
                 if (!e.srb) {
-                    if (tank[(int)e.p] <= 1e-9) { on[k] = false; continue; }
-                    mdotP[(int)e.p] += e.mdot;
+                    int chosen = -1;
+                    for (int g : feedGroups(e))
+                        if (groupPropAmt(g, e.p) > 1e-9) { chosen = g; break; }
+                    if (chosen < 0) { on[k] = false; continue; }
+                    srcGrp[k] = chosen;
+                    drawRate[{chosen, (int)e.p}] += e.mdot;
                 } else if (prop[e.i] <= 1e-9) { on[k] = false; continue; }
                 Ft += e.F;
                 Fsl += e.F * std::max(0.0, e.ispSL) / e.ispVac;
@@ -1514,8 +1573,9 @@ CraftStats analyzeCraft(const Craft& craft, const AeroTable* aero) {
             }
             if (md <= 0) break;
             double tph = 1e300;
-            for (int p = 0; p < PROP_N; p++)
-                if (mdotP[p] > 0) tph = std::min(tph, tank[p] / mdotP[p]);
+            for (auto& kv : drawRate) {
+                if (kv.second > 0) tph = std::min(tph, groupPropAmt(kv.first.first, (Prop)kv.first.second) / kv.second);
+            }
             for (size_t k = 0; k < engs.size(); k++)
                 if (on[k] && engs[k].srb) tph = std::min(tph, prop[engs[k].i] / engs[k].mdot);
             if (!(tph < 1e300) || tph <= 0) break;
@@ -1524,22 +1584,19 @@ CraftStats analyzeCraft(const Craft& craft, const AeroTable* aero) {
             cs.dvVac += Ft / md * std::log(m / m1);
             cs.dvSL += Fsl / md * std::log(m / m1);
             cs.burnTime += tph;
-            for (int p = 0; p < PROP_N; p++) tank[p] -= mdotP[p] * tph;
+            for (auto& kv : drawRate) {
+                int g = kv.first.first;
+                Prop p = (Prop)kv.first.second;
+                double tot = groupPropAmt(g, p), take = kv.second * tph;
+                double frac = tot > 0 ? std::max(0.0, 1.0 - take / tot) : 0.0;
+                for (int i = 0; i < n; i++)
+                    if (comps[i].stage == g && !isCargo(comps[i]) && comps[i].func == Func::Tank && comps[i].prop == p) prop[i] *= frac;
+            }
             for (size_t k = 0; k < engs.size(); k++)
-                if (on[k] && engs[k].srb) prop[engs[k].i] -= engs[k].mdot * tph;
+                if (on[k] && engs[k].srb) prop[engs[k].i] = std::max(0.0, prop[engs[k].i] - engs[k].mdot * tph);
             m = m1;
         }
         cs.massEnd = m;
-        // tanks of this stage are now (partly) empty (snapshot per-propellant totals before updating)
-        double totP[PROP_N] = {0};
-        for (int k = 0; k < n; k++)
-            if (comps[k].stage == sidx && comps[k].func == Func::Tank) totP[(int)comps[k].prop] += prop[k];
-        for (int i = 0; i < n; i++)
-            if (comps[i].stage == sidx && comps[i].func == Func::Tank) {
-                int pi = (int)comps[i].prop;
-                double left = std::max(0.0, tank[pi]);
-                prop[i] = totP[pi] > 0 ? prop[i] * left / totP[pi] : 0;
-            }
         st.totalDvVac += cs.dvVac;
         st.stages.push_back(cs);
         double lever = std::max(1.0, len(st.wet.com));
@@ -1717,7 +1774,7 @@ Craft craftFromDesign(const Design& d) {
     int curMod = 1, nextTag = 1, pairCount = 0;
     for (int i = n - 1; i >= 0; i--) {
         modIdx[i] = curMod;
-        if (i > 0 && CATALOG.defs[d.stack[i].def].kind == PK::Docking && CATALOG.defs[d.stack[i - 1].def].kind == PK::Docking) {
+        if (i > 0 && portTag[i] == 0 && CATALOG.defs[d.stack[i].def].kind == PK::Docking && CATALOG.defs[d.stack[i - 1].def].kind == PK::Docking) {
             int tLo = nextTag++, tHi = nextTag++;
             portTag[i] = tLo;
             portPartner[i] = tHi;

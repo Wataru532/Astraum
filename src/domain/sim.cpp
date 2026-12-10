@@ -191,6 +191,15 @@ void World::newGame(const Settings& s) {
     active = -1;
     nextId = 1;
     warpIndex = 0;
+    warpTo = -1;
+    warpToRef = -1;
+    warpToGround = false;
+    history.clear();
+    historyReal = -1e9;
+    missionLog.clear();
+    events.clear();
+    blasts.clear();
+    animT = -1;
     moduleNames.clear();
     mapName.clear();
     bases.clear();
@@ -2251,8 +2260,8 @@ static void checkGround(World& W, Vessel& v, double t) {
     const Body& b = U.bodies[v.ref];
     double rl = len(v.r);
     if (rl < 1e-6) return;
-    if (rl - b.radius > 0.06 * b.radius + v.length + v.maxR + 60) return; // far above any relief
-    if (rl - b.radius - (ground::hasRelief(v.ref) ? ground::maxHeight(v.ref) : 0.0) > v.length + v.maxR + 60) return;
+    double maxRelief = ground::hasRelief(v.ref) ? ground::maxHeight(v.ref) : 0.0;
+    if (rl - b.radius - maxRelief > v.length + v.maxR + 60) return; // far above any relief
     Vec3d up = v.r / rl;
     // the ground: the reference sphere plus the real elevation (Earth, Moon, Mars), the same function
     // the renderer raises the ground with
@@ -2557,7 +2566,7 @@ static void numericStep(World& W, Vessel& v, double t0, double h, bool isActive,
         Vec3d thrustH = thrustW - up * dot(thrustW, up);
         if (dot(thrustW, up) / mAvg > g * 1.0005) {
             v.landed = false;
-        } else if ((v.hasWheels && len(thrustH) / mAvg > 0.03 * g) || roverDrive(W, v) != 0) {
+        } else if (((v.hasWheels && (!v.gearRetract || v.legsDeployed)) && len(thrustH) / mAvg > 0.03 * g) || roverDrive(W, v) != 0) {
             v.landed = false; // released from the parking brake: the take-off run (or a rover drives off)
             v.rolling = true;
         } else {
@@ -3276,6 +3285,7 @@ void World::update(double realDt) {
 
     Vessel* av = activeVessel();
     const int MAX_SUB = 3000;
+    bool stopWarpAfterStep = false;
     if (av && !av->destroyed) {
         bool thrusting = thrustPossible(*this, *av);
         const Body& b = U.bodies[av->ref];
@@ -3305,9 +3315,7 @@ void World::update(double realDt) {
                 }
                 if (te < dtFrame) {
                     dtFrame = te + 1.0;
-                    warpIndex = 0;
-                    warpTo = -1;
-                    warpToRef = -1;
+                    stopWarpAfterStep = true;
                     toast("Time warp stopped: change of the sphere of influence", {150, 200, 255, 255});
                 }
             }
@@ -3342,9 +3350,14 @@ void World::update(double realDt) {
                 }
                 continue;
             }
-            if (!inAtm && !v.landed) attitudeOnRails(*this, v, flown, warp > 4, false);
+            if (!inAtm && !v.landed && !v.rolling && !thrustPossible(*this, v)) attitudeOnRails(*this, v, flown, warp > 4, false);
         }
         advanceVessel(*this, v, t, flown, false, MAX_SUB * 2);
+    }
+    if (stopWarpAfterStep) {
+        warpIndex = 0;
+        warpTo = -1;
+        warpToRef = -1;
     }
     t += flown;
     // Force engines off on any vessel that has zero remaining propellant (keeping multi-stage active vessels
@@ -4035,7 +4048,10 @@ int World::launch(const Craft& craft) {
     v.cheated = settings.infiniteFuel;
     pinLanded(*this, v, t);
     if (v.hasFairing) v.legsDeployed = false; // landing legs of a payload are folded inside the fairing
-    if (v.gearRetract) v.legsDeployed = false; // the landing gear of a winged orbiter rides up in its bays
+    if (v.gearRetract) {
+        v.legsDeployed = false; // the landing gear of a winged orbiter rides up in its bays
+        setupVessel(v, false);  // keep shown geometry and aero table matched to stowed gear
+    }
     pruneDebris(40); // (the oldest debris of earlier flights go: a bounded number stays in the sky)
     vessels.reserve(vessels.size() + 64);  // fairing halves and spent stages are appended without reallocation
     vessels.push_back(std::move(v));
@@ -4642,7 +4658,7 @@ bool World::undock(Vessel& v, int port) {
         auto itn = moduleNames.find(best);
         if (itn != moduleNames.end()) v.name = itn->second;
     }
-    bool flyNew = &v == activeVessel() && nv.hasControl && !lighterLeaves ? false : (&v == activeVessel() && nv.hasControl);
+    bool flyNew = &v == activeVessel() && nv.hasControl;
     std::string nm = nv.name;
     if (flyNew) v.throttle = 0; // (the part left behind coasts)
     vessels.push_back(std::move(nv));
@@ -4715,6 +4731,7 @@ bool World::releasePayload(Vessel& v) {
         Component c = v.comps[i];
         double pr = i < (int)v.prop.size() ? v.prop[i] : 0.0, ht = i < (int)v.heat.size() ? v.heat[i] : 0.0;
         if (leaves[i]) {
+            c.cargo = 0; // no longer inside a bay: behaves as an independent vessel if docked later
             if (c.stage0 >= 0) { c.stage = c.stage0; c.stage0 = -1; }
             om[c.origin] += v.phys[i].dryMass;
             nv.comps.push_back(c);
@@ -5090,6 +5107,9 @@ bool World::startHyperspace(int target, std::string& err) {
     double sp = HYPER_SPEEDS[std::clamp(settings.hyperSpeed, 0, HYPER_SPEED_COUNT - 1)];
     hyper.travelTime = sp > 1e200 ? 0 : hyper.distance / sp;
     warpIndex = 0;
+    warpTo = -1;
+    warpToRef = -1;
+    warpToGround = false;
     v->throttle = 0;
     return true;
 }
@@ -5133,6 +5153,12 @@ void World::updateHyperspace(double realDt) {
     v->q = Quatd::lookRot(norm(v->v), rh);
     std::fill(v->heat.begin(), v->heat.end(), 0.0);
     v->chuteDeployed = false;
+    v->prevAlt = -1;
+    v->orbitClass = OrbitClass::Unknown;
+    v->orbitClassRef = -1;
+    v->pendingClass = OrbitClass::Unknown;
+    v->pendingT = 0;
+    v->bound = -1;
     if (!settings.infiniteFuel) v->charge *= 0.5;
     toast(trf("Hyperspace exit: orbiting {0} ({1} travelled in {2})", tr(b.name), formatDist(hyper.distance), formatTime(tt)), {190, 160, 255, 255});
     explored[tg] |= 1;

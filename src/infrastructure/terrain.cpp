@@ -72,6 +72,7 @@ bool decodeHeight(const void* data, size_t size, Map& m) {
 }
 
 double sample(const Map& m, double u, double v) {
+    if (!std::isfinite(u) || !std::isfinite(v) || m.w <= 0 || m.h <= 0 || m.height.empty()) return 0.0;
     // texel centres at (i + 0.5) / w, as GL_LINEAR does; longitude wraps, latitude clamps
     double x = u * m.w - 0.5, y = std::clamp(v * m.h - 0.5, 0.0, m.h - 1.0);
     double fx = std::floor(x), fy = std::floor(y);
@@ -587,6 +588,7 @@ bool detailSample(const DetState& st, double u, double v, double& out, double& f
     const HiSrc& s = g_hi[st.src];
     const Pack& pk = s.height;
     if (!pk.data) return false;
+    if (!std::isfinite(u) || !std::isfinite(v)) return false;
     double fx = u * DET_GW, fy = v * DET_GH;
     double lx = fx - st.d.tx0;
     lx -= std::floor(lx / DET_GW) * DET_GW;
@@ -818,7 +820,7 @@ static double mapHeight(int body, const Vec3d& d) {
     const Map* m = ensure(body);
     if (!m) return 0;
     double l = len(d);
-    if (l < 1e-12) return 0;
+    if (!std::isfinite(l) || l < 1e-12) return 0;
     double u = std::atan2(d.y, d.x) / TAU + 0.5;
     double v = std::acos(std::clamp(d.z / l, -1.0, 1.0)) / PI;
     double base = sample(*m, u, v);
@@ -835,7 +837,7 @@ double microRelief(int body, const Vec3d& d, double minWl) {
     if (minWl >= mb.lambda0) return 0; // (all of it below the resolution asked for)
     if (!ensure(body)) return 0;
     double l = len(d);
-    if (l < 1e-12) return 0;
+    if (!std::isfinite(l) || l < 1e-12) return 0;
     Vec3d n = d / l;
     // the launch complexes and the runway stand on flat ground (as the maps are flattened there)
     double flat = 1;
@@ -946,8 +948,9 @@ void focus(int body, const Vec3d& d, double alt) {
         return;
     }
     double l = len(d);
-    if (l < 1e-9) return;
+    if (!std::isfinite(l) || l < 1e-9 || !std::isfinite(alt)) return;
     double u = std::atan2(d.y, d.x) / TAU + 0.5, v = std::acos(std::clamp(d.z / l, -1.0, 1.0)) / PI;
+    if (!std::isfinite(u) || !std::isfinite(v)) return;
     double fx = u * DET_GW, fy = v * DET_GH;
     if (!st.active) placeWindow(st, fx, fy);
     else {

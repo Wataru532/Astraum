@@ -800,7 +800,7 @@ bool textInput(Rectangle r, std::string& s, int maxLen, int id) {
         }
         return (int)best;
     };
-    if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
+    if (!g_inputBlocked && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
         if (h) {
             bool fresh = focusId != id;
             if (fresh) {
@@ -836,7 +836,7 @@ bool textInput(Rectangle r, std::string& s, int maxLen, int id) {
     DrawRectangleRounded(r, 0.3f, 6, focused ? Color{20, 28, 40, 255} : col::panel2);
     DrawRectangleRoundedLinesEx(r, 0.3f, 6, 1.0f, focused ? col::accent : col::line);
     bool changed = false;
-    if (focused) {
+    if (focused && !g_inputBlocked) {
         g_caret = std::clamp(g_caret, 0, (int)s.size());
         g_anchor = std::clamp(g_anchor, 0, (int)s.size());
         if (g_tDrag) {
@@ -1033,7 +1033,7 @@ bool numberField(Rectangle r, double& v, int prec, const char* unit, int id, dou
         g_numSelAll = false;
         if (focusId == id) focusId = -1;
     };
-    if (editId == id) {
+    if (editId == id && !g_inputBlocked) {
         bool ctrl = IsKeyDown(KEY_LEFT_CONTROL) || IsKeyDown(KEY_RIGHT_CONTROL);
         if (ctrl && IsKeyPressed(KEY_A)) g_numSelAll = true;
         if (ctrl && IsKeyPressed(KEY_C) && !buf.empty()) SetClipboardText(buf.c_str());
@@ -1170,8 +1170,15 @@ float beginScroll(int id, Rectangle r, float contentH) {
         off -= GetMouseWheelMove() * 48.0f;
     }
     off = std::clamp(off, 0.0f, maxOff);
-    beginScissor(r);
-    clipStack.push_back(r);
+    Rectangle clip = r;
+    if (!clipStack.empty()) {
+        const Rectangle& p = clipStack.back();
+        float x0 = std::max(clip.x, p.x), y0 = std::max(clip.y, p.y);
+        float x1 = std::min(clip.x + clip.width, p.x + p.width), y1 = std::min(clip.y + clip.height, p.y + p.height);
+        clip = {x0, y0, std::max(0.0f, x1 - x0), std::max(0.0f, y1 - y0)};
+    }
+    beginScissor(clip);
+    clipStack.push_back(clip);
     if (maxOff > 0) {
         float th = r.height * r.height / contentH;
         float ty = r.y + (r.height - th) * (off / maxOff);

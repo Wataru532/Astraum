@@ -340,7 +340,10 @@ int main(int argc, char** argv) {
         ports::install(pf);
         ports::Presentation pr;
         pr.mapSaved = mapSavedPicture;
-        pr.worldReplaced = forgetWorldView;
+        pr.worldReplaced = [] {
+            forgetWorldView();
+            factoryResetHistory();
+        };
         pr.serviceThumbs = serviceMapPictures;
         pr.tutorialActive = []() { return tut::active(); };
         pr.stopTutorial = []() { tut::stop(); };
@@ -406,7 +409,10 @@ int main(int argc, char** argv) {
     bool noMaps = false;
     for (int i = 1; i < argc; i++) noMaps |= std::strcmp(argv[i], "--nomaps") == 0; // comparison runs
     for (int i = 1; i + 1 < argc; i++)
-        if (std::strcmp(argv[i], "--epoch") == 0) g_epochOffset = std::atof(argv[i + 1]) * 86400.0; // tests: another date
+        if (std::strcmp(argv[i], "--epoch") == 0) {
+            double ep = std::atof(argv[i + 1]) * 86400.0;
+            if (std::isfinite(ep)) g_epochOffset = ep; // tests: another date
+        }
     if (!noMaps) {
         terrain::init(app.world.U, [&](float p) {
             splash.draw(0.80f + 0.14f * p, "Loading planetary terrain...", false);
@@ -447,6 +453,8 @@ int main(int argc, char** argv) {
         if (closeReq) {
             persistDesign(app, true);
             if (testing && !app.persist) break; // (automated runs end without asking)
+            finishSaves();
+            serviceSaves(app);
             if (!mapDirty(app)) break;
             app.closeAsk = true;
         }

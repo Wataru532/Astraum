@@ -127,14 +127,31 @@ void keplerPropagate(Vec3d& R0, Vec3d& V0, double mu, double dt) {
     // Bracket: r >= the periapsis on the whole path, so |chi| <= sqrt(mu)|dt| / pe; an ellipse reduced to less
     // than one period also has |chi| < 2 pi sqrt(a).
     Vec3d hv = cross(R0, V0);
-    double pe = r0;
+    double pe = r0, pLat = 0;
     {
         Vec3d ev = cross(V0, hv) / mu - R0 / r0;
-        double e = len(ev), p = len2(hv) / mu;
-        if (p > 0) pe = std::min(r0, p / (1 + e));
+        double e = len(ev);
+        pLat = len2(hv) / mu;
+        if (pLat > 1e-9) pe = std::min(r0, pLat / (1 + e));
     }
     double bound = smu * std::fabs(dt) / std::max(pe, 1e-3);
-    if (alpha > 1e-15) bound = std::min(bound, TAU / std::sqrt(alpha) * 1.000001);
+    if (alpha > 1e-15) {
+        double maxEll = TAU / std::sqrt(alpha) * 1.000001;
+        bound = (pLat > 1e-9) ? std::min(bound, maxEll) : maxEll;
+    } else {
+        // Radial or near-radial parabolic/hyperbolic trajectories can dive well inside r0: ensure F(sgn * bound) brackets zero.
+        auto evalF = [&](double x) {
+            double c0, s0;
+            stumpff(alpha * x * x, c0, s0);
+            double v = r0 * vr0 / smu * x * x * c0 + (1 - alpha * r0) * x * x * x * s0 + r0 * x - smu * dt;
+            return std::isfinite(v) ? v : (x > 0 ? 1e300 : -1e300);
+        };
+        for (int k = 0; k < 60 && bound < 1e18; k++) {
+            double fb = evalF(sgn * bound);
+            if ((sgn > 0 && fb >= 0) || (sgn < 0 && fb <= 0)) break;
+            bound *= 2.0;
+        }
+    }
     double lo = sgn > 0 ? 0 : -bound, hi = sgn > 0 ? bound : 0;
     double chi;
     if (alpha > 1e-15) chi = smu * alpha * dt;

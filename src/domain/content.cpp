@@ -397,7 +397,7 @@ std::vector<Craft> builtinCrafts() {
         c.comps.push_back(loft("Cabin lower fairing", {1.79, 0.72, 3.45}, {0, 0.32, 0.80}, FWD_Y, 0.40, 0.30, 0.55, 0.08, 0.85, 0.46, 30, orange));
         // Panoramic glazed cockpit nose with frame arches & visible dual seats/instrument console
         {
-            Component gl = loft("Glazed nose", {1.66, 1.50, 1.85}, {0, 1.28, 1.34}, FWD_Y, 0.62, 0.06, 0.96, 0.0, 0.88, 0.32, 28, glass);
+            Component gl = loft("Glazed nose", {1.66, 1.50, 1.85}, {0, 1.28, 1.34}, FWD_Y, 0.60, 0.06, 0.96, 0.0, 0.88, 0.32, 28, glass);
             gl.material = MAT_GLASS;
             c.comps.push_back(gl);
             // Center windscreen divider & side window frame bars
@@ -406,11 +406,13 @@ std::vector<Craft> builtinCrafts() {
                 Component post = box("Canopy side frame", {0.045, 0.85, 0.045}, {side * 0.72, 1.48, 1.65}, 0.5, trim);
                 post.rotDeg = {0, 0, side * 12.0};
                 c.comps.push_back(post);
-                // Side passenger door windows & boarding step bar
+                // Side passenger door windows & boarding step bar with mounting brackets
                 Component sw = box("Cabin side window", {0.03, 0.88, 0.54}, {side * 0.88, 0.05, 1.38}, 1, glass);
                 sw.material = MAT_GLASS;
                 c.comps.push_back(sw);
                 c.comps.push_back(cyl("Boarding step", 0.02, 0.02, 1.05, {side * 0.94, 0.25, 0.52}, {90, 0, 0}, 2, metal));
+                for (double yb : {-0.10, 0.60})
+                    c.comps.push_back(box("Step bracket", {0.42, 0.04, 0.04}, {side * 0.75, yb, 0.54}, 0.2, metal));
                 // Crew seats inside glazed nose
                 c.comps.push_back(box("Pilot seat", {0.38, 0.40, 0.56}, {side * 0.34, 1.15, 1.18}, 2, trim));
                 c.comps.push_back(ell("Pilot helmet", {0.11, 0.12, 0.12}, {side * 0.34, 1.18, 1.56}, {}, 0.2, white));
@@ -425,7 +427,7 @@ std::vector<Craft> builtinCrafts() {
             c.comps.push_back(cyl("Turbine exhaust", 0.11, 0.13, 0.36, {side * 0.44, -1.35, 2.08}, {90, 0, side * -28.0}, 2, metal));
         }
         c.comps.push_back(cyl("Pitot probe", 0.012, 0.008, 0.45, {0, 2.25, 1.02}, {90, 0, 0}, 0.2, metal));
-        c.comps.push_back(ell("Anti-collision beacon", {0.06, 0.06, 0.07}, {0, -1.35, 2.48}, {}, 0.2, beacon));
+        c.comps.push_back(ell("Anti-collision beacon", {0.06, 0.06, 0.07}, {0, -1.35, 2.33}, {}, 0.2, beacon));
         // Tapered twin tail booms, horizontal stabilizer with endplate fins (Kamov signature)
         for (int side = -1; side <= 1; side += 2) {
             c.comps.push_back(loft(side > 0 ? "Right tail boom" : "Left tail boom", {0.25, 0.28, 3.95}, {side * 0.52, -2.75, 1.82},
@@ -508,8 +510,8 @@ std::vector<Craft> builtinCrafts() {
         sol.pos = {0, 0, 0.675};
         sol.massOverride = 0.07;
         c.comps.push_back(sol);
-        c.comps.push_back(box("Solar frame", {0.435, 0.175, 0.006}, {0, 0, 0.671}, 0.015, whiteTrim));
-        c.comps.push_back(cyl("UHF antenna", 0.004, 0.003, 0.065, {0, 0, 0.712}, {}, 0.005, whiteTrim));
+        c.comps.push_back(box("Solar frame", {0.435, 0.175, 0.006}, {0, 0, 0.618}, 0.015, whiteTrim));
+        c.comps.push_back(cyl("UHF antenna", 0.004, 0.003, 0.110, {0, 0, 0.732}, {}, 0.005, whiteTrim));
         // Four slender splayed carbon-composite legs (38.4 cm) with hinge brackets at fuselage bottom corners
         for (int k = 0; k < 4; k++) {
             double a = (k * 90.0 + 45.0) * DEG;
@@ -518,7 +520,7 @@ std::vector<Craft> builtinCrafts() {
         }
         Component leg = part(Func::Legs, "legs");
         leg.dims = {0.007, 0.007, 0.384};
-        leg.pos = {0.165, 0, 0.135};
+        leg.pos = {0.122, 0.122, -0.025};
         leg.rotDeg = {0, -28, 45};
         leg.symmetry = 4;
         leg.massOverride = 0.04;
@@ -601,7 +603,7 @@ std::vector<Craft> builtinCrafts() {
                 s2.name = "Skid strut";
                 s2.dims = {0.036, 0.036, 0.66};
                 s2.pos = {side * 0.72, e * 0.82, 0.36};
-                s2.rotDeg = {0, side * 16.0, 0};
+                s2.rotDeg = {0, -side * 16.0, 0};
                 s2.massOverride = 3;
                 s2.color = alu;
                 c.comps.push_back(s2);
@@ -751,14 +753,15 @@ std::vector<Craft> builtinCrafts() {
         Component disp = box("Control and display console", {0.32, 0.34, 0.14}, {0, 1.08, 0.36}, 6, dark);
         disp.rotDeg = {-24, 0, 0};
         c.comps.push_back(disp);
-        c.comps.push_back(cyl("T-handle stem", 0.014, 0.014, 0.18, {0, 0.92, 0.12}, {-82, 0, 0}, 0.5, metal));
+        c.comps.push_back(cyl("T-handle stem", 0.014, 0.014, 0.44, {0, 0.80, 0.12}, {-82, 0, 0}, 0.5, metal));
         c.comps.push_back(cyl("T-handle grip", 0.016, 0.016, 0.16, {0, 1.02, 0.12}, {0, 90, 0}, 0.5, dark));
         // Twin tubular-frame folding astronaut seats (mesh cushions, backboards, arm rails, footbars)
         for (int side = -1; side <= 1; side += 2) {
             c.comps.push_back(box("Seat pan", {0.46, 0.04, 0.48}, {side * 0.31, 0.72, -0.26}, 3, seatMesh));
+            c.comps.push_back(cyl("Seat frame leg", 0.016, 0.016, 0.16, {side * 0.31, 0.65, -0.26}, {-90, 0, 0}, 0.4, alu));
             c.comps.push_back(box("Seat back", {0.46, 0.52, 0.04}, {side * 0.31, 0.98, -0.52}, 3, seatMesh));
             c.comps.push_back(cyl("Seat outer rail", 0.016, 0.016, 0.56, {side * 0.54, 0.80, -0.28}, {}, 0.8, alu));
-            c.comps.push_back(cyl("Seat back post", 0.016, 0.016, 0.56, {side * 0.54, 0.96, -0.52}, {-90, 0, 0}, 0.8, alu));
+            c.comps.push_back(cyl("Seat back post", 0.016, 0.016, 0.68, {side * 0.54, 0.90, -0.52}, {-90, 0, 0}, 0.8, alu));
             c.comps.push_back(box("Seat belt", {0.48, 0.04, 0.05}, {side * 0.31, 0.77, -0.20}, 0.3, cream));
             // Double-wishbone upper & lower suspension arms + red-orange curved fiberglass fenders
             for (int e = -1; e <= 1; e += 2) {
@@ -865,7 +868,7 @@ std::vector<Craft> builtinCrafts() {
         Component uArm = cyl("Upper robotic arm", 0.045, 0.042, 0.94, {-0.02, 0.94, 1.18}, {0, 84, 6}, 9, white);
         c.comps.push_back(uArm);
         c.comps.push_back(cyl("Arm elbow joint", 0.068, 0.068, 0.16, {0.46, 0.90, 1.24}, {-90, 0, 0}, 3, ti));
-        Component lArm = cyl("Forearm boom", 0.040, 0.038, 0.78, {0.14, 0.76, 1.32}, {0, 80, -16}, 7, white);
+        Component lArm = cyl("Forearm boom", 0.040, 0.038, 0.80, {0.10, 0.82, 1.34}, {0, 105.2, 12.5}, 7, white);
         c.comps.push_back(lArm);
         // Heavy multi-tool coring turret (drill, SHERLOC/WATSON camera, bit carousel)
         c.comps.push_back(box("Arm turret core", {0.34, 0.32, 0.28}, {-0.26, 0.74, 1.44}, 14, ti));
@@ -885,9 +888,9 @@ std::vector<Craft> builtinCrafts() {
             c.comps.push_back(rRock);
             c.comps.push_back(cyl("Bogie pivot hub", 0.052, 0.052, 0.12, {side * 1.12, 0.73, -0.56}, {0, 90, 0}, 2, accent));
             // Bogie A-frame legs to middle wheel (0.0) and rear wheel (-1.20)
-            Component bMid = cyl("Bogie front leg", 0.030, 0.030, 0.62, {side * 1.14, 0.67, -0.28}, {-12, 0, 0}, 4, ti);
+            Component bMid = cyl("Bogie front leg", 0.030, 0.030, 0.66, {side * 1.14, 0.63, -0.28}, {20, 0, 0}, 4, ti);
             c.comps.push_back(bMid);
-            Component bAft = cyl("Bogie rear leg", 0.030, 0.030, 0.68, {side * 1.14, 0.67, -0.88}, {12, 0, 0}, 4, ti);
+            Component bAft = cyl("Bogie rear leg", 0.030, 0.030, 0.72, {side * 1.14, 0.63, -0.88}, {-18, 0, 0}, 4, ti);
             c.comps.push_back(bAft);
         }
         // Compute element & battery inside WEB

@@ -265,7 +265,7 @@ Plan computeNow(const World& W, const Vessel& v, int target) {
         p.phase = Phase::Arrival;
         p.impact = c.pe < b.radius + (b.atmTop > 0 ? 0.5 * b.atmTop : 0);
         double tPe = timeToTrueAnomaly(c, 0);
-        if (tPe < 0 && c.nu > 0 && c.nu < 0.3) tPe = 0; // (just past the periapsis, during the burn: still now)
+        if (c.nu >= 0 && c.nu < 0.3 && (tPe < 0 || (c.period > 0 && tPe > 0.5 * c.period))) tPe = 0; // (just past the periapsis, during the burn: still now)
         if (tPe >= 0) {
             Vec3d rr = v.r, vv = v.v;
             keplerPropagate(rr, vv, b.GM, tPe);

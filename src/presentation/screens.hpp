@@ -5,6 +5,7 @@
 
 void menuFrame(App& app);
 void factoryFrame(App& app);
+void factoryResetHistory();
 void flightFrame(App& app);
 void cadFrame(App& app);
 void cadTrimMemory(bool hard);

@@ -213,17 +213,19 @@ void writeReport(const char* reason, const CONTEXT* ctx, const EXCEPTION_RECORD*
     wchar_t fileW[64], pathW[DIR_CAP + 80], markerW[DIR_CAP + 32];
     snprintf(file, sizeof file, "crash-%04d%02d%02d-%02d%02d%02d.txt", st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond);
     swprintf(fileW, 64, L"crash-%04d%02d%02d-%02d%02d%02d.txt", st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond);
-    swprintf(pathW, DIR_CAP + 80, L"%ls\\%ls", g_dirW, fileW);
-    swprintf(markerW, DIR_CAP + 32, L"%ls\\pending.txt", g_dirW);
-    HANDLE h = CreateFileW(pathW, GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (h != INVALID_HANDLE_VALUE) {
-        DWORD wr;
-        WriteFile(h, g_buf, (DWORD)g_pos, &wr, nullptr);
-        CloseHandle(h);
-        HANDLE m = CreateFileW(markerW, GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-        if (m != INVALID_HANDLE_VALUE) {
-            WriteFile(m, file, (DWORD)strlen(file), &wr, nullptr);
-            CloseHandle(m);
+    if (g_dirW[0]) {
+        swprintf(pathW, DIR_CAP + 80, L"%ls\\%ls", g_dirW, fileW);
+        swprintf(markerW, DIR_CAP + 32, L"%ls\\pending.txt", g_dirW);
+        HANDLE h = CreateFileW(pathW, GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (h != INVALID_HANDLE_VALUE) {
+            DWORD wr;
+            WriteFile(h, g_buf, (DWORD)g_pos, &wr, nullptr);
+            CloseHandle(h);
+            HANDLE m = CreateFileW(markerW, GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+            if (m != INVALID_HANDLE_VALUE) {
+                WriteFile(m, file, (DWORD)strlen(file), &wr, nullptr);
+                CloseHandle(m);
+            }
         }
     }
     InterlockedExchange(&g_reportDone, 1);
@@ -324,10 +326,10 @@ bool pendingReport(std::string& text, std::string& path) {
     std::ifstream f(dir / file, std::ios::binary);
     if (!f) return false;
     path = std::string(g_dirUtf8) + "\\" + file;
-    std::ostringstream os;
-    os << f.rdbuf();
-    text = os.str();
-    if (text.size() > 256 * 1024) text.resize(256 * 1024);
+    constexpr size_t MAX_REP = 256 * 1024;
+    text.resize(MAX_REP);
+    f.read(&text[0], (std::streamsize)MAX_REP);
+    text.resize((size_t)f.gcount());
     return true;
 }
 

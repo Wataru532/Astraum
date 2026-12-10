@@ -169,7 +169,7 @@ bool World::checkAchievements() {
         }
         if (v.ref == earth && oc == OrbitClass::Synchronous) {
             Vec3d spin = norm(U.angVel(earth));
-            double incEq = std::acos(std::clamp(std::fabs(dot(c.H, spin)), 0.0, 1.0));
+            double incEq = std::acos(std::clamp(dot(c.H, spin), -1.0, 1.0));
             if (incEq < 1.0 * DEG && c.e < 0.01) award("geo", v);
         }
         if (v.ref == sun) {

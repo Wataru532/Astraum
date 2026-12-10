@@ -42,9 +42,9 @@ std::string localTimeText(long long t) {
     if (t <= 0) return "-";
     std::time_t tt = (std::time_t)t;
     std::tm lt{};
-    localtime_s(&lt, &tt);
-    char b[40];
-    std::strftime(b, sizeof b, "%Y-%m-%d %H:%M", &lt);
+    if (localtime_s(&lt, &tt) != 0) return "-";
+    char b[40] = {};
+    if (std::strftime(b, sizeof b, "%Y-%m-%d %H:%M", &lt) == 0) return "-";
     return b;
 }
 
@@ -53,18 +53,54 @@ std::string trimmed(const std::string& s) {
     return a == std::string::npos ? std::string() : s.substr(a, e - a + 1);
 }
 
+// Sanitize a user-supplied map name, returning empty if no printable characters remain
+static std::string sanitizeMapName(const std::string& raw) {
+    std::string stripped;
+    for (unsigned char ch : raw)
+        if (ch >= 0x20 && ch != 0x7F) stripped += (char)ch;
+    std::string tr0 = trimmed(stripped);
+    if (tr0.empty()) return {};
+    return cleanLineText(tr0, 120);
+}
+
 // the name and the vessel count, read without loading the game
 MapInfo readInfo(const std::string& path) {
     MapInfo m;
     m.path = path;
     m.savedAt = fileTime(path);
+    std::error_code ec;
+    auto fsz = fs::file_size(pathFromUtf8(path), ec);
+    if (ec || fsz > (256u << 20)) {
+        m.name = tr("Saved game");
+        return m;
+    }
     std::ifstream f(pathFromUtf8(path), std::ios::binary);
     std::string line;
     int n = 0;
-    while (std::getline(f, line) && n++ < 2000000) {
+    bool seenVessel = false;
+    while (n < 2000000) {
+        // Guard against single-line files without newlines
+        char buf[4096];
+        line.clear();
+        bool eof = false;
+        while (line.size() < 65536) {
+            f.getline(buf, sizeof buf);
+            if (f.gcount() > 0) line.append(buf, (size_t)f.gcount() - (f.eof() || f.fail() ? 0 : 1));
+            if (!f.fail() || f.eof()) { eof = f.eof() && f.gcount() == 0; break; }
+            f.clear();
+        }
+        if (eof && line.empty()) break;
         if (!line.empty() && line.back() == '\r') line.pop_back();
-        if (line.rfind("mapname ", 0) == 0) m.name = trimmed(line.substr(8));
-        else if (line == "vessel") m.vessels++; // (a vessel block starts with this line alone)
+        if (n == 0 && !brand::hasTag(line, "SAVE")) break;
+        n++;
+        if (!seenVessel && line.rfind("mapname ", 0) == 0) {
+            std::string nm = sanitizeMapName(line.substr(8));
+            if (!nm.empty()) m.name = nm;
+        } else if (line == "vessel") {
+            seenVessel = true;
+            m.vessels++; // (a vessel block starts with this line alone)
+        }
+        if (f.eof()) break;
     }
     if (m.name.empty()) m.name = tr("Saved game");
     return m;
@@ -87,7 +123,7 @@ std::string thumbPath(const std::string& mapPath) {
 }
 
 bool renameMap(App& app, const std::string& path, const std::string& name0) {
-    std::string name = cleanLineText(trimmed(name0), 120);
+    std::string name = sanitizeMapName(name0);
     if (name.empty() || !app.persist || !isOwnedMapPath(app, path)) return false;
     finishSaves();
     if (path == app.mapPath && app.gameStarted) {
@@ -139,6 +175,8 @@ void markMapSaved(App& app) {
     app.savedNextBaseId = W.nextBaseId;
     app.savedLaunchSite = W.settings.launchSite;
     app.savedLaunchBase = W.settings.launchBase;
+    app.savedHyperSpeed = W.settings.hyperSpeed;
+    app.savedEditRev = W.editRev;
     app.savedInfFuel = W.settings.infiniteFuel;
     app.savedHyperspace = W.settings.hyperspace;
     app.savedMapName = W.mapName;
@@ -153,6 +191,7 @@ bool mapDirty(const App& app) {
     return W.t != app.savedT || W.vessels.size() != app.savedN || W.bases.size() != app.savedBases ||
            W.active != app.savedActive || W.nextId != app.savedNextId || W.nextBaseId != app.savedNextBaseId ||
            W.settings.launchSite != app.savedLaunchSite || W.settings.launchBase != app.savedLaunchBase ||
+           W.settings.hyperSpeed != app.savedHyperSpeed || W.editRev != app.savedEditRev ||
            W.settings.infiniteFuel != app.savedInfFuel || W.settings.hyperspace != app.savedHyperspace ||
            W.mapName != app.savedMapName;
 }
@@ -185,7 +224,7 @@ bool saveMap(App& app, bool autosave, bool wait) {
 }
 
 bool createMap(App& app, const std::string& name0) {
-    std::string name = cleanLineText(trimmed(name0), 120);
+    std::string name = sanitizeMapName(name0);
     if (name.empty() || !app.persist) return false;
     if (mapDirty(app)) saveMap(app, false); // the game being left
     std::error_code ec;
@@ -201,21 +240,21 @@ bool createMap(App& app, const std::string& name0) {
     }
     if (path.empty()) return false;
     Settings s = app.world.settings;
-    app.world.newGame(s);
-    app.world.missionLog.clear();
-    app.world.mapName = name;
+    World nw;
+    nw.newGame(s);
+    nw.mapName = name;
+    if (!saveWorld(nw, path)) {
+        notice(app, tr("Could not save the map"), true);
+        return false;
+    }
+    app.world = std::move(nw);
+    app.world.syncBaseTerrain();
     ports::presentation().stopTutorial();
     ports::presentation().worldReplaced();
     app.mapPath = path;
     app.saveFile = path;
     app.gameStarted = true;
     restoreDesign(app);
-    if (!saveWorld(app.world, path)) {
-        app.mapPath.clear();
-        app.saveFile = app.quickFile;
-        notice(app, tr("Could not save the map"), true);
-        return false;
-    }
     markMapSaved(app);
     app.screen = Screen::Factory;
     return true;

@@ -6,6 +6,26 @@ Astraum のアップデート履歴です。バージョン番号はセマンテ
 
 `v1.3.0-beta.4` からの機能追加・UI レイアウト修正・描画改善をまとめたプレリリース `v1.3.0-beta.5` としました。
 
+### 不具合修正・安定性・安全性改善（全体監査）
+- **物理・軌道・ナビゲーション・ミッション**:
+  - `Universe::init` の同期自転判定を `rotRate < 0` から明示フラグ（`syncRotation`）へ分離し、逆行自転惑星（金星・天王星・冥王星）の自転速度が太陽公転同期（順行）へ上書きされていた不具合を修正（発射ウィンドウ計算の極軸符号も整合）。
+  - 基地・ランドマーク誘導の `Deorbit` モードで対蹠点外積 `cross(-norm(r1), uAimNow)` が 90° 極軌道法線へ退化していた不具合を修正し、現在軌道面を維持した正常な軌道離脱噴射を算出するよう改善。あわせて閉軌道上昇中の落下予測点（`nuHit`）および巡航方位の `360°` 丸め表示を修正。
+  - `mission::compute` の軌道投入（`Arrival`）減速噴射中に `c.e < 1` となった瞬間に `tBurn` が次周近点へ飛ぶ不具合を修正。
+  - `keplerPropagate` の純粋動径落下（`p == 0`）でルート探索ブラケットが真の解を含まない不具合を修正。
+  - `checkGround` のハードコードされた `0.06 * b.radius` 早期リターンを撤廃し、非球形彗星の張り出し地形への当たり判定抜けを解消。
+  - `World::newGame` の状態リセット漏れ（`warpTo`・`history`・`missionLog` 等）、`World::launch` の収納脚格納後の空力／ジオメトリ再構築漏れ、収納車輪格納状態での水平推力 `rolling` 誤遷移、非アクティブ推力中機体の姿勢・RCS 二重更新、`World::undock` の `flyNew` 判定ミス、`World::releasePayload` の `cargo` フラグ解除漏れ、SOI 遷移時のワープ停止タイミングおよびハイパースペース完了時の状態リセット漏れを修正。
+- **機体・パーツ・基地・実績・組み込み設計**:
+  - `Kestrel Helicopter` の `Glazed nose` の `noseLen`（`0.62` → `0.60`）を仕様上限へ揃え、保存→再読込時の値変化（`--duptest` 失敗）を解消。
+  - `Kestrel Helicopter`（搭乗ステップブラケット・衝突防止灯）・`Mars Helicopter`（4 本脚のヒンジ接合・ソーラーフレーム／アンテナ干渉解消）・`Titan Rotorcraft`（スキッド支柱傾斜符号）・`Lunar Rover`（操縦桿・座席脚）・`Mars Rover`（ロボットアーム前腕・ボギー脚傾斜符号）の構造隙間を解消し、全 25 組み込み機体で浮遊・隙間 0 件・ソーラー展開 27/27（`--realtest` 全通過）を確認。
+  - `outlinePoints` の `Shape::Loft` 寸法 2 倍計算を修正し、`analyzeCraft` が `fireFrom` 並列点火・中間ドロップタンク供給・ペイロードベイ内 `cargo` 隔離を正しく反映するよう改善。
+  - `stowedWheel` / `wheelAt` のジンバルロック回避、`craftFromDesign` の 3 連以上ドッキングポート破損修正、`pointInShape` の負 `tol` ゼロ除算／NaN ガード、`hga_dish` 消費電力 25 W 集計・`hab_module` 乗員計上整合、`designFromText` の不正 `part` 行後続 `radial` 誤装着防止、`buildBase` の空名デフォルトフォールバック復元、静止軌道実績（`geo`）の逆行赤道軌道誤達成防止を修正。
+- **UI・レンダリング・セーブ・インフラ・セキュリティ**:
+  - 基地モジュール描画（`render_base.inc`）の `cyl` 引数省略ミスを修正し、夜間の居住ドーム天窓・タワー窓リングの横ずれおよび発光欠落を解消。
+  - `flight.cpp` の `VESSEL LOST`／回収確認モーダル表示時の背面 HUD クリック貫通、地表ランドマークコンテキストメニュー（`menuFeature`）のリセット／Esc／マップ貫通／排他制御漏れ、地上追尾カメラのフォールバック時マウス凍結、HDR Bloom 時の 2D ラベル滲み＆マップサムネイル焼き込み、`releasePayload` 実行時の `vessels` 再確保リスクを修正。
+  - `cad.cpp` の「Undock in editor」Undo 二重プッシュ、基地モジュール展開先表示の 4 箇所重複貼り付け、回転ギズモの未初期化 `sp` 参照（UB）、ドラッグ中のツール切替、非 ASCII ファイル名変換、トップバー狭幅重なり、および `ui::beginScroll` のネスト時クリップ交差処理を修正。
+  - メインメニューのフィーチャーカードと Quit 等ボタンの重なり、設定画面でのシャドウ／テクスチャ解像度変更失敗時の状態反映、工場画面の狭幅トップバー重なり・選択パーツ編集スクロール化・マップ切替時 Undo 履歴リセット、`ui::textInput`/`numberField` とモーダル生キー入力のブロック貫通、`nav.cpp` のゼロ幅ガードとブロック時状態リセットを修正。
+  - `session.cpp` / `screenshot.cpp` の `localtime_s`/`strftime` 戻り値未検証による CRT クラッシュ・未初期化読み取り対策、`terrain.cpp` の NaN/Inf 方向ベクトルによるヒープ境界外読み取りガード、終了時の非同期保存失敗検知・`readInfo` 読み込み上限＆サニタイズ・`mapDirty` の `hyperSpeed`/基地編集検知・`createMap` 失敗時ロールバック、`crash.cpp`/`audio.cpp`/`debugview.cpp`/`i18n.cpp` の安全性・重複整理を実施。
+
 ### UI・描画の改善
 - **一部航空機で浮いていたパーツの接合を修正**:
   - `src/domain/content.cpp` に翼面厳密座標計算（`airfoilPoint`）・翼端自動接合（`attachWingtip`）・胴体尾端軸算出（`loftTailEnd`）・車輪軸維持支柱延長（`seatGearTop`）ヘルパーを導入し、`Swift Jet Trainer`、`Boeing 787-9 Dreamliner`、`Airbus A350-900`、`Airbus A320neo` で浮いていた翼端航法灯・フラップトラックフェアリング・ウィングレット／シャークレット／レイクドウィングチップ・APU 排気口・主脚支柱上端をすべて主翼／胴体へ隙間なく接合。

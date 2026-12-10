@@ -57,7 +57,7 @@ struct Builder {
         if (synchronous) {
             b.poleFrame = b.orbitFrame;
             b.W0 = b.M0 + PI;
-            b.rotRate = -1; // filled once mean motion is known
+            b.syncRotation = true; // filled once mean motion is known
         } else {
             b.poleFrame = poleFromRaDec(poleRA, poleDec);
             b.rotRate = TAU / (rotHours * 3600.0);
@@ -114,7 +114,7 @@ struct Builder {
         b.M0 = M0 * DEG;
         b.orbitFrame = orbitRot(Om * DEG, inc * DEG, om * DEG);
         b.poleFrame = b.orbitFrame;
-        b.rotRate = -1; // assume tidally locked
+        b.syncRotation = true; // assume tidally locked
         b.W0 = b.M0 + PI;
         return add(b);
     }
@@ -327,7 +327,7 @@ void Universe::init() {
             Body& p = bodies[b.parent];
             b.muOrbit = p.GM + b.GM;
             b.n = std::sqrt(b.muOrbit / (b.a * b.a * b.a));
-            if (b.rotRate < 0) b.rotRate = b.n; // synchronous rotation
+            if (b.syncRotation) b.rotRate = b.n; // synchronous rotation
             b.soi = b.a * std::pow(b.GM / p.GM, 0.4);
             // a tiny body close to its planet (Phobos: 7 km against an 11 km radius) would have its sphere of
             // influence inside itself - nothing could orbit or land on it. There its Hill sphere counts (where its

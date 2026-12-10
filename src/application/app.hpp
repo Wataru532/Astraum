@@ -33,7 +33,8 @@ struct App {
     size_t savedN = 0;
     size_t savedBases = 0;
     int savedActive = -1, savedNextId = 0, savedNextBaseId = 0;
-    int savedLaunchSite = 0, savedLaunchBase = 0;
+    int savedLaunchSite = 0, savedLaunchBase = 0, savedHyperSpeed = 0;
+    uint64_t savedEditRev = 0;
     bool savedInfFuel = false, savedHyperspace = false;
     std::string savedMapName;
     bool saveFailed = false;

@@ -88,14 +88,18 @@ std::string capture(const std::string& dataDir) {
     Image img = LoadImageFromScreen();
     if (!img.data) return "";
     int rw = GetRenderWidth(), rh = GetRenderHeight();
-    if (img.width > rw || img.height > rh) ImageCrop(&img, {0, (float)(img.height - rh), (float)rw, (float)rh});
+    if ((img.width > rw || img.height > rh) && rw > 0 && rh > 0) {
+        int cw = std::min(img.width, rw), ch = std::min(img.height, rh);
+        int cy = std::max(0, img.height - ch);
+        ImageCrop(&img, {0, (float)cy, (float)cw, (float)ch});
+    }
 
     std::filesystem::path dir = folder(dataDir);
-    char stamp[32];
+    char stamp[32] = "00000000_000000";
     std::time_t now = std::time(nullptr);
     std::tm tm{};
-    localtime_s(&tm, &now);
-    std::strftime(stamp, sizeof stamp, "%Y%m%d_%H%M%S", &tm);
+    if (localtime_s(&tm, &now) != 0 || std::strftime(stamp, sizeof stamp, "%Y%m%d_%H%M%S", &tm) == 0)
+        std::snprintf(stamp, sizeof stamp, "00000000_000000");
     std::string base = std::string(brand::NAME) + "_" + stamp;
     std::string name;
     std::filesystem::path path;

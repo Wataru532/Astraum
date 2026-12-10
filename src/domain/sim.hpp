@@ -256,6 +256,7 @@ struct World {
     std::vector<Vessel> vessels;
     int active = -1;
     int nextId = 1;
+    uint64_t editRev = 0;               // bumped on in-place edits (base rename / expand) so mapDirty detects them while paused
     int warpIndex = 0;
     double effectiveWarp = 1;
     std::string warpLimitReason;

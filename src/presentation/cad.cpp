@@ -1391,10 +1391,6 @@ void propertiesPanel(App& app, Rectangle R) {
         int dr;
         if (cycleRow(x, y, w, "Retracts", fv, dr)) k.foldDir = ((k.foldDir + dr) % 4 + 4) % 4;
         y += 34;
-        if (k.def >= 0 && k.def < (int)CATALOG.defs.size() && CATALOG.defs[k.def].kind == PK::Module && CATALOG.defs[k.def].baseModule >= 0) {
-            y = wrap(trf("Unloads on landing as: {0}", tr(moduleKindName((ModuleKind)CATALOG.defs[k.def].baseModule))),
-                     x, y, w, 12, col::accent) + 8;
-        }
     }
     if (k.shape == Shape::Loft) {
         struct F { const char* label; double* v; double lo, hi; };
@@ -1473,6 +1469,8 @@ void propertiesPanel(App& app, Rectangle R) {
                 }
                 dirty = true;
                 app.setStatus(tr("Undocked in editor"));
+                endScroll();
+                return;
             }
             y += 40;
         }
@@ -1482,10 +1480,6 @@ void propertiesPanel(App& app, Rectangle R) {
         bool cg = k.cargo != 0;
         if (toggle({x, y, w, 30}, "Payload (released from the bay)", cg)) k.cargo = cg ? 1 : 0;
         y += 34;
-        if (k.def >= 0 && k.def < (int)CATALOG.defs.size() && CATALOG.defs[k.def].kind == PK::Module && CATALOG.defs[k.def].baseModule >= 0) {
-            y = wrap(trf("Unloads on landing as: {0}", tr(moduleKindName((ModuleKind)CATALOG.defs[k.def].baseModule))),
-                     x, y, w, 12, col::accent) + 8;
-        }
     }
     if (k.func != Func::Fairing && k.func != Func::CargoBay) {
         Rectangle fb{x, y, w, 32};
@@ -1587,10 +1581,6 @@ void propertiesPanel(App& app, Rectangle R) {
             tooltip(k.stage == 0 ? tr("Put the side boosters in Stage 1 and this engine in Stage 2 to light it at lift-off beside them")
                                  : tr("An engine in a later group can already burn from an earlier one: Space then drops the earlier group only"));
         y += 34;
-        if (k.def >= 0 && k.def < (int)CATALOG.defs.size() && CATALOG.defs[k.def].kind == PK::Module && CATALOG.defs[k.def].baseModule >= 0) {
-            y = wrap(trf("Unloads on landing as: {0}", tr(moduleKindName((ModuleKind)CATALOG.defs[k.def].baseModule))),
-                     x, y, w, 12, col::accent) + 8;
-        }
     }
     {
         float fx = propRow(x, y, w, "Mass override (0 = auto)");
@@ -1800,9 +1790,11 @@ void cadFrame(App& app) {
             for (int i = 0; i < (int)C.comps.size(); i++) selSet.push_back(i);
             sel = selSet.empty() ? -1 : selSet.back();
         }
-        if (keys::pressed(A::ToolMove)) tool = 1;
-        if (keys::pressed(A::ToolRotate)) tool = 2;
-        if (keys::pressed(A::ToolSelect)) tool = 0;
+        if (gAxis < 0) {
+            if (keys::pressed(A::ToolMove)) tool = 1;
+            if (keys::pressed(A::ToolRotate)) tool = 2;
+            if (keys::pressed(A::ToolSelect)) tool = 0;
+        }
         if (IsKeyPressed(KEY_ESCAPE) && cam.tool == 0) selClear();
         if (keys::pressed(A::SaveDesign)) {
             std::string path = app.designDir + "\\" + sanitizeFileName(C.name) + ".sfc";
@@ -1857,23 +1849,27 @@ void cadFrame(App& app) {
             }
         }
     }
+    static int gDragTool = 1;
     if (gHover >= 0 && IsMouseButtonPressed(MOUSE_BUTTON_LEFT) && cam.tool == 0) {
-        gAxis = gHover;
-        pushUndo(C);
-        gStartPos = gP;
-        gPivot0 = gP;
-        gStartPosAll.clear();
-        gStartRotAll.clear();
-        for (int i : selSet) {
-            gStartPosAll.push_back(C.comps[i].pos);
-            gStartRotAll.push_back(C.comps[i].rotDeg);
+        Vector2 sp{};
+        bool projOk = nav::project(cam, view, gP, sp);
+        if (tool == 1 || projOk) {
+            gAxis = gHover;
+            gDragTool = tool;
+            pushUndo(C);
+            gStartPos = gP;
+            gPivot0 = gP;
+            gStartPosAll.clear();
+            gStartRotAll.clear();
+            for (int i : selSet) {
+                gStartPosAll.push_back(C.comps[i].pos);
+                gStartRotAll.push_back(C.comps[i].rotDeg);
+            }
+            Vec3d o, d;
+            nav::viewRay(cam, view, m, o, d);
+            gStartParam = axisParam(gP, axisVec(gAxis), o, d);
+            gStartAngle = projOk ? std::atan2(m.y - sp.y, m.x - sp.x) : 0.0;
         }
-        Vec3d o, d;
-        nav::viewRay(cam, view, m, o, d);
-        gStartParam = axisParam(gP, axisVec(gAxis), o, d);
-        Vector2 sp;
-        nav::project(cam, view, gP, sp);
-        gStartAngle = std::atan2(m.y - sp.y, m.x - sp.x);
     }
     if (gAxis >= 0) {
         if (!IsMouseButtonDown(MOUSE_BUTTON_LEFT) || selSet.empty() || gStartPosAll.size() != selSet.size()) {
@@ -1882,7 +1878,7 @@ void cadFrame(App& app) {
             lastChange = GetTime();
         } else {
             Vec3d A = axisVec(gAxis);
-            if (tool == 1) {
+            if (gDragTool == 1) {
                 Vec3d o, d;
                 nav::viewRay(cam, view, m, o, d);
                 double s = axisParam(gStartPos, A, o, d) - gStartParam;
@@ -1891,21 +1887,22 @@ void cadFrame(App& app) {
                 double* rc = gAxis == 0 ? &ref.x : gAxis == 1 ? &ref.y : &ref.z;
                 double moved = snapLen(*rc + s) - *rc;
                 for (size_t j = 0; j < selSet.size(); j++) C.comps[selSet[j]].pos = gStartPosAll[j] + A * moved;
-            } else {
-                Vector2 sp;
-                nav::project(cam, view, gStartPos, sp);
-                double ang = std::atan2(m.y - sp.y, m.x - sp.x) - gStartAngle;
-                Vec3d fwd, right, up;
-                cam.basis(fwd, right, up);
-                if (dot(A, -fwd) < 0) ang = -ang;
-                double deg = snapAng(-ang / DEG);
-                Mat3d Rg = Quatd::axisAngle(A, deg * DEG).toMat();
-                for (size_t j = 0; j < selSet.size(); j++) {
-                    Component& k = C.comps[selSet[j]];
-                    Component tmp = k;
-                    tmp.rotDeg = gStartRotAll[j];
-                    k.rotDeg = eulerFromMat(Rg * tmp.rot().toMat());
-                    k.pos = gPivot0 + Rg * (gStartPosAll[j] - gPivot0);
+            } else if (gDragTool == 2) {
+                Vector2 sp{};
+                if (nav::project(cam, view, gStartPos, sp)) {
+                    double ang = std::atan2(m.y - sp.y, m.x - sp.x) - gStartAngle;
+                    Vec3d fwd, right, up;
+                    cam.basis(fwd, right, up);
+                    if (dot(A, -fwd) < 0) ang = -ang;
+                    double deg = snapAng(-ang / DEG);
+                    Mat3d Rg = Quatd::axisAngle(A, deg * DEG).toMat();
+                    for (size_t j = 0; j < selSet.size(); j++) {
+                        Component& k = C.comps[selSet[j]];
+                        Component tmp = k;
+                        tmp.rotDeg = gStartRotAll[j];
+                        k.rotDeg = eulerFromMat(Rg * tmp.rot().toMat());
+                        k.pos = gPivot0 + Rg * (gStartPosAll[j] - gPivot0);
+                    }
                 }
             }
             ui::blockRect(view);
@@ -2214,7 +2211,11 @@ void cadFrame(App& app) {
             tooltip(tr("Launch site (click: next, right-click: previous)") + ":  " + all);
         }
     }
-    if (button(top(150), "Back to factory", false, !modal, Icon::Factory)) { app.lastWorkshop = Screen::Factory; app.screen = Screen::Factory; return; }
+    bool compactTop = (bx - 250.0f) < 760.0f;
+    float wBack = compactTop ? 124.0f : 150.0f;
+    float wAct = compactTop ? 76.0f : 96.0f;
+    float wNew = compactTop ? 68.0f : 86.0f;
+    if (button(top(wBack), "Back to factory", false, !modal, Icon::Factory)) { app.lastWorkshop = Screen::Factory; app.screen = Screen::Factory; return; }
     if (iconButton(top(40), Icon::Gear, false, "Settings", !modal)) app.settingsOpen = true;
     if (iconButton(top(40), Icon::Home, false, "Main menu", !modal)) {
         app.screen = Screen::Menu;
@@ -2234,26 +2235,27 @@ void cadFrame(App& app) {
         undoStack.pop_back();
         selClear();
     }
-    if (button(top(96), "Save", false, !C.comps.empty() && !modal, Icon::Save)) {
+    if (button(top(wAct), "Save", false, !C.comps.empty() && !modal, Icon::Save)) {
         std::string path = app.designDir + "\\" + sanitizeFileName(C.name) + ".sfc";
         app.setStatus(saveCraft(C, path) ? trf("Saved design to {0}", path) : tr("Could not save design"));
     }
-    if (button(top(96), "Open", false, !modal, Icon::Folder)) {
+    if (button(top(wAct), "Open", false, !modal, Icon::Folder)) {
         refreshFiles(app);
         openModal = true;
         openMode = 0;
         dockHostPort = -1;
     }
-    if (CheckCollisionPointRec(GetMousePosition(), Rectangle{bx + 8, 10, 96, 36}) && !modal)
+    if (CheckCollisionPointRec(GetMousePosition(), Rectangle{bx + 8, 10, wAct, 36}) && !modal)
         tooltip(tr("Open a design, or add one to the current design"));
-    if (button(top(86), "New", false, !modal, Icon::Plus)) {
+    if (button(top(wNew), "New", false, !modal, Icon::Plus)) {
         pushUndo(C);
         C = Craft{};
         g_craftGen++;
         selClear();
     }
     // the design's name in the room the buttons leave (a narrow window: shorter, never under them)
-    if (textInput({250, 11, std::clamp(bx - 250, 100.0f, 240.0f), 34}, nameBuf, 40, 3001)) C.name = nameBuf;
+    float nameW = std::clamp(bx - 250.0f, 0.0f, 240.0f);
+    if (nameW >= 60.0f && textInput({250, 11, nameW, 34}, nameBuf, 40, 3001)) C.name = nameBuf;
 
     // ---- left: palette + component list
     Rectangle L{12, 68, 320, H - 80};
@@ -2337,7 +2339,7 @@ void cadFrame(App& app) {
             std::vector<int> ss = selSet;
             sel = panelSel;
             selSet = panelSet;
-            beginScroll(9002, {0, 0, 0, 0}, 0); // zero-size clip: nothing drawn, nothing hovered
+            beginScroll(9012, {0, 0, 0, 0}, 0); // zero-size clip: nothing drawn, nothing hovered
             propertiesPanel(app, body);
             endScroll();
             sel = s;
@@ -2521,7 +2523,7 @@ void cadFrame(App& app) {
         for (auto& fe : files) {
             const std::string& f = fe.sf.path;
             Rectangle row{lr.x, yy, colW - 46, 42};
-            std::string nm = fe.sf.name.empty() ? std::filesystem::path(f).stem().string() : fe.sf.name; // (the name as saved)
+            std::string nm = fe.sf.name.empty() ? pathToUtf8(pathFromUtf8(f).stem()) : fe.sf.name; // (the name as saved)
             if (rowItem(row, false)) {
                 if (fe.isFactory) {
                     Design d;

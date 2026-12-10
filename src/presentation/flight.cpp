@@ -762,6 +762,19 @@ Vec3d beltPos(const BeltObj& o, double t) {
 }
 
 // ------------------------------------------------------------------ flight rendering
+struct FlightOverlayCtx {
+    bool valid = false;
+    int ref = 0;
+    gfx::Cam cam{};
+    Vec3d camRel{};
+    double camAlt = 0;
+    double pxPerRad = 1;
+};
+FlightOverlayCtx g_overlayCtx;
+extern int recoverAsk;
+extern int menuBase;
+extern int menuFeature;
+
 void renderFlight(App& app, Vessel& av) {
     {
         // the sea's waves move in real time (not with the time warp), and stand still while paused
@@ -1343,9 +1356,25 @@ void renderFlight(App& app, Vessel& av) {
     if (!nightVision && gfx::currentHdrFbo() == 0) grabWorldView();
     gfx::resetEnvironment();
     gfx::setSpotLights(0, nullptr, nullptr, {}, 1); // the flood lights belong to this pass only
+    g_overlayCtx = {true, ref, cam, camRel, camAlt, pxPerRad};
+}
+
+void renderFlightOverlays(App& app, Vessel& av) {
+    if (!g_overlayCtx.valid) return;
+    World& W = app.world;
+    const Universe& U = W.U;
+    const auto& S = W.states;
+    const int ref = g_overlayCtx.ref;
+    if (ref < 0 || ref >= U.count()) return;
+    const Body& rb = U.bodies[ref];
+    const gfx::Cam& cam = g_overlayCtx.cam;
+    const Vec3d& camRel = g_overlayCtx.camRel;
+    const double camAlt = g_overlayCtx.camAlt;
+    const double pxPerRad = g_overlayCtx.pxPerRad;
+    bool uiModal = pauseOpen || hyperOpen || vesselsOpen || basesOpen || buildOpen || achOpen || controlsOpen || recoverAsk >= 0 || app.settingsOpen || app.closeAsk || av.destroyed;
 
     // other vessels nearby: names with the labels on; under the mouse a ring and a click switches to them
-    if (!W.hyper.active && !(pauseOpen || hyperOpen || vesselsOpen || basesOpen || buildOpen || achOpen || controlsOpen || app.settingsOpen)) {
+    if (!W.hyper.active && !uiModal) {
         gfx::begin3D(cam, 0.25, 80000);
         Camera3D cv = gfx::current();
         gfx::end3D();
@@ -1384,23 +1413,26 @@ void renderFlight(App& app, Vessel& av) {
         gfx::begin3D(cam, 1, 1e5);
         Camera3D c3 = gfx::current();
         gfx::end3D();
-        for (const Item& it : items) {
-            const Body& b = U.bodies[it.i];
-            if (it.i == ref && camAlt < 4 * b.radius) continue;
-            Vec3d dir = it.rel / it.d;
+        for (int bi = 0; bi < U.count(); bi++) {
+            const Body& b = U.bodies[bi];
+            Vec3d rel = U.relPos(S, bi, ref) - camRel;
+            double d = len(rel);
+            if (d < 1) continue;
+            if (bi == ref && camAlt < 4 * b.radius) continue;
+            Vec3d dir = rel / d;
             if (dot(dir, cam.fwd) < 0.2) continue;
             if (b.root != rb.root && !b.isStar) continue;
             // hidden behind the body we are near?
             Vec3d rc = -camRel;
             double tt = dot(rc, dir);
-            if (it.i != ref && tt > 0 && tt < it.d && len(rc - dir * tt) < rb.radius) continue;
+            if (bi != ref && tt > 0 && tt < d && len(rc - dir * tt) < rb.radius) continue;
             Vector2 p = gfx::project(toF(dir * 1000.0), c3);
             // moons crowding their parent planet
             if (b.parent >= 0 && !U.bodies[b.parent].isStar && b.parent != ref) {
                 Vec3d pd = norm(U.relPos(S, b.parent, ref) - camRel);
                 if (std::acos(clampd(dot(pd, dir), -1, 1)) * pxPerRad < 24) continue;
             }
-            double px = b.radius / it.d * pxPerRad;
+            double px = b.radius / d * pxPerRad;
             Color lc = b.isStar ? Color{255, 220, 150, 200} : Color{180, 200, 230, 170};
             double ringR = px > 2 ? px * 1.5 + 8 : std::max(6.0, px + 4);
             DrawCircleLinesV(p, (float)ringR, Color{lc.r, lc.g, lc.b, 90});
@@ -1413,7 +1445,7 @@ void renderFlight(App& app, Vessel& av) {
             out = gfx::project(toF(rel / l * 1000.0), c3);
             return true;
         };
-        bool allowLabelClick = !W.hyper.active && !(pauseOpen || hyperOpen || vesselsOpen || basesOpen || buildOpen || achOpen || controlsOpen || app.settingsOpen);
+        bool allowLabelClick = !W.hyper.active && !uiModal;
         featureLabels(W, ref, camRel, pxPerRad, proj, &av, allowLabelClick);
         baseLabels(W, ref, camRel, pxPerRad, proj, &av, allowLabelClick);
     }
@@ -1551,6 +1583,8 @@ int pendingRecover = -1;  // "Recover" pressed: removed at the start of the next
 int g_dbgMenuItem = -1;   // tests: the menu item to "click" on the next draw
 void openVesselMenu(const Vessel& v, Vector2 p) {
     menuVessel = v.id;
+    menuBase = -1;
+    menuFeature = -1;
     menuAt = p;
     vmenuFrame = 0;
     menuConfirm = false;
@@ -1662,12 +1696,14 @@ const features::Feature* featureTargetOf(const World& W, const Vessel& a, int& o
 }
 void openBaseMenu(const SurfaceBase& b, Vector2 p) {
     menuBase = b.id;
+    menuVessel = -1;
     menuFeature = -1;
     baseMenuAt = p;
     bmenuFrame = 0;
 }
 void openFeatureMenu(int featureIndex, Vector2 p) {
     menuFeature = featureIndex;
+    menuVessel = -1;
     menuBase = -1;
     featureMenuAt = p;
     fmenuFrame = 0;
@@ -2334,7 +2370,8 @@ void renderMap(App& app, Vessel* av) {
         }
     }
     // picking
-    if (hoverBody >= 0 && IsMouseButtonPressed(MOUSE_BUTTON_LEFT) && !mouseOverUI() && !(menuBase >= 0 && bmenuFrame == 0)) {
+    if (hoverBody >= 0 && IsMouseButtonPressed(MOUSE_BUTTON_LEFT) && !mouseOverUI() &&
+        !(menuBase >= 0 && bmenuFrame == 0) && !(menuFeature >= 0 && fmenuFrame == 0)) {
         if (lastClickBody == hoverBody && GetTime() - lastClickTime < 0.4) {
             mapFocus = hoverBody;
             setMapDist(U.bodies[hoverBody].radius * (U.bodies[hoverBody].isStar ? 30 : 6));
@@ -3876,9 +3913,10 @@ void recoverModal(App& app) {
     wrap(trf("{0} is back on Earth. Recovering it removes it from the flight and returns to the factory.", v->name), r.x + 24, r.y + 66,
          r.width - 48, 14, col::dim);
     float by = r.y + r.height - 60;
-    if (button({r.x + 24, by, 170, 40}, "Keep it") || IsKeyPressed(KEY_ESCAPE)) recoverAsk = -1;
-    else if (primaryButton({r.x + r.width - 24 - 190, by, 190, 40}, "Recover", Icon::Check) || IsKeyPressed(KEY_ENTER) ||
-             IsKeyPressed(KEY_KP_ENTER)) {
+    bool keysOk = !ui::blockAll() && !app.settingsOpen;
+    if (button({r.x + 24, by, 170, 40}, "Keep it") || (keysOk && IsKeyPressed(KEY_ESCAPE))) recoverAsk = -1;
+    else if (primaryButton({r.x + r.width - 24 - 190, by, 190, 40}, "Recover", Icon::Check) ||
+             (keysOk && (IsKeyPressed(KEY_ENTER) || IsKeyPressed(KEY_KP_ENTER)))) {
         pendingRecover = recoverAsk;
         recoverAsk = -1;
     }
@@ -4007,11 +4045,12 @@ void buildModal(App& app) {
     float by = r.y + r.height - 60;
     std::string nm = cleanLineText(buildName, 48);
     bool nameOk = !founding || nm.find_first_not_of(' ') != std::string::npos;
-    if (button({r.x + 24, by, 170, 40}, "Cancel") || IsKeyPressed(KEY_ESCAPE)) {
+    bool keysOk = !ui::blockAll() && !app.settingsOpen;
+    if (button({r.x + 24, by, 170, 40}, "Cancel") || (keysOk && IsKeyPressed(KEY_ESCAPE))) {
         buildOpen = false;
         ui::cancelEdit();
     } else if (primaryButton({r.x + r.width - 24 - 200, by, 200, 40}, founding ? "Build base" : "Add modules", Icon::Check, nameOk) ||
-               (nameOk && (IsKeyPressed(KEY_ENTER) || IsKeyPressed(KEY_KP_ENTER)))) {
+               (keysOk && nameOk && (IsKeyPressed(KEY_ENTER) || IsKeyPressed(KEY_KP_ENTER)))) {
         pendingBuild = buildFor;
         pendingBuildName = founding ? nm : std::string();
         buildOpen = false;
@@ -4036,7 +4075,8 @@ void basesModal(App& app) {
     panel(r, Color{20, 26, 36, 252}, 14);
     icon(Icon::Base, {r.x + 24, r.y + 20, 26, 26}, col::accent);
     text("Surface bases", r.x + 60, r.y + 18, 24, col::text, true);
-    bool esc = IsKeyPressed(KEY_ESCAPE);
+    bool keysOk = !ui::blockAll() && !app.settingsOpen;
+    bool esc = keysOk && IsKeyPressed(KEY_ESCAPE);
     if (esc && baseRename >= 0) {
         baseRename = -1;
         ui::cancelEdit();
@@ -4066,8 +4106,11 @@ void basesModal(App& app) {
         if (baseRename == b.id) {
             textInput({x + 32, row.y + 8, colW - 40, 32}, baseRenameText, 48, 1130);
             std::string nm = cleanLineText(baseRenameText, 48);
-            if ((IsKeyPressed(KEY_ENTER) || IsKeyPressed(KEY_KP_ENTER)) && nm.find_first_not_of(' ') != std::string::npos) {
-                b.name = nm;
+            if (keysOk && (IsKeyPressed(KEY_ENTER) || IsKeyPressed(KEY_KP_ENTER)) && nm.find_first_not_of(' ') != std::string::npos) {
+                if (b.name != nm) {
+                    b.name = nm;
+                    W.editRev++;
+                }
                 baseRename = -1;
                 ui::cancelEdit();
             }
@@ -4138,7 +4181,8 @@ void vesselsModal(App& app) {
     Rectangle r{(SW - 790) / 2, (SH - 520) / 2, 790, 520};
     panel(r, Color{20, 26, 36, 252}, 14);
     text("Vessels in flight", r.x + 24, r.y + 18, 24, col::text, true);
-    bool esc = IsKeyPressed(KEY_ESCAPE);
+    bool keysOk = !ui::blockAll() && !app.settingsOpen;
+    bool esc = keysOk && IsKeyPressed(KEY_ESCAPE);
     if (esc && listRename >= 0) { // (Esc ends the name edit first)
         listRename = -1;
         ui::cancelEdit();
@@ -4400,6 +4444,7 @@ void flightOnEnter(App& app) {
     pauseOpen = hyperOpen = vesselsOpen = achOpen = basesOpen = buildOpen = controlsOpen = false;
     menuVessel = -1;
     menuBase = -1;
+    menuFeature = -1;
 }
 
 void controlsModal(App& app) {
@@ -4411,7 +4456,7 @@ void controlsModal(App& app) {
     panel(r, Color{20, 26, 36, 252}, 14);
     icon(Icon::Keyboard, {r.x + 24, r.y + 20, 24, 24}, col::accent);
     text("Controls", r.x + 58, r.y + 18, 24, col::text, true);
-    if (iconButton({r.x + W - 48, r.y + 16, 32, 32}, Icon::Close) || IsKeyPressed(KEY_ESCAPE) || keys::pressed(keys::A::ControlsHelp)) {
+    if (iconButton({r.x + W - 48, r.y + 16, 32, 32}, Icon::Close) || (!ui::blockAll() && !app.settingsOpen && (IsKeyPressed(KEY_ESCAPE) || keys::pressed(keys::A::ControlsHelp)))) {
         controlsOpen = false;
         return;
     }
@@ -4604,6 +4649,8 @@ void returnToWorkshop(App& app) {
 
 void flightFrame(App& app) {
     World& W = app.world;
+    // Keep headroom in vessels so undock/releasePayload/staging during this frame never reallocates and invalidates references
+    if (W.vessels.capacity() < W.vessels.size() + 16) W.vessels.reserve(W.vessels.size() + 64);
     if (pendingSwitch >= 0) {
         int i = pendingSwitch;
         pendingSwitch = -1;
@@ -4672,8 +4719,8 @@ void flightFrame(App& app) {
         g_airborne.erase(av->id);
         if (recoverAsk < 0 && W.recordsOn) recoverAsk = av->id; // (not in the tutorials: they go on after a landing)
     }
-    bool modal = pauseOpen || hyperOpen || vesselsOpen || basesOpen || buildOpen || achOpen || controlsOpen || app.settingsOpen || app.closeAsk;
-    ui::setInputBlocked(modal);
+    bool modal = pauseOpen || hyperOpen || vesselsOpen || basesOpen || buildOpen || achOpen || controlsOpen || recoverAsk >= 0 || app.settingsOpen || app.closeAsk;
+    ui::setInputBlocked(modal || av->destroyed);
     flightSound(app, *av, pauseOpen || app.settingsOpen || app.closeAsk);
     float dt = GetFrameTime();
 
@@ -4702,7 +4749,11 @@ void flightFrame(App& app) {
             if (keys::pressed(A::Sail) && av->sailArea > 0) av->sailDeployed = !av->sailDeployed;
             if (keys::pressed(A::Flaps) && av->hasFlaps) W.cycleFlaps(*av);
             if (keys::pressed(A::BayDoors) && av->bayComp >= 0) W.setBayDoors(*av, !av->bayOpen);
-            if (keys::pressed(A::PayloadRelease) && av->bayComp >= 0) W.releasePayload(*av);
+            if (keys::pressed(A::PayloadRelease) && av->bayComp >= 0) {
+                W.releasePayload(*av);
+                av = W.activeVessel();
+                if (!av) return;
+            }
             if (keys::pressed(A::PayloadCapture) && av->bayComp >= 0) W.capturePayload(*av);
             if (keys::pressed(A::Solar) && av->solarAreaMax > 0) W.setSolarDeployed(*av, !av->solarDeployed);
             if (keys::pressed(A::RCS) && !av->rcsNoz.empty()) {
@@ -4775,10 +4826,11 @@ void flightFrame(App& app) {
             if (fcam.tool != 0 || mcam.tool != 0) fcam.tool = mcam.tool = 0;
             else if (menuVessel >= 0) menuVessel = -1;
             else if (menuBase >= 0) menuBase = -1;
+            else if (menuFeature >= 0) menuFeature = -1;
             else if (recoverAsk >= 0) recoverAsk = -1;
             else pauseOpen = true;
         }
-    } else if (pauseOpen && (IsKeyPressed(KEY_ESCAPE) || keys::pressed(keys::A::PauseMenu)) && !app.settingsOpen) pauseOpen = false;
+    } else if (pauseOpen && (IsKeyPressed(KEY_ESCAPE) || keys::pressed(keys::A::PauseMenu)) && !app.settingsOpen && !app.closeAsk && !ui::blockAll()) pauseOpen = false;
 
     // camera controls (Fusion-style navigation)
     initCams();
@@ -4796,7 +4848,7 @@ void flightFrame(App& app) {
                 mcam.animateTo(mcam.yaw, mcam.pitch, r, {});
             };
             nav::handleMouse(mcam, full, allow, nullptr, fitMap);
-        } else if (camMode == 1) {
+        } else if (camMode == 1 && g_trackValid) {
             // Ground tracking camera: mouse wheel adjusts telephoto zoom factor
             if (allow) {
                 float wh = GetMouseWheelMove();
@@ -4805,7 +4857,7 @@ void flightFrame(App& app) {
                     g_trackZoom = std::clamp(g_trackZoom * std::pow(0.86f, dir), 0.35f, 2.6f);
                 }
             }
-        } else if (camMode == 0) {
+        } else if (camMode == 0 || (camMode == 1 && !g_trackValid)) {
             double vr = std::max(av->length, av->maxR * 2) * 0.6 + 1;
             auto pickVessel = [&](const Vec3d& o, const Vec3d& d, Vec3d& hit) {
                 double t = -dot(o, d);
@@ -4852,9 +4904,13 @@ void flightFrame(App& app) {
     // ---------------- draw
     // night vision in the flight view and on the map alike (the map's night sides lifted in the bright mode)
     gfx::setNightLift(nightVision == 2 ? 0.45f : 0.f);
+    g_overlayCtx.valid = false;
     if (nightVision && nvBegin()) {
         if (mapMode) renderMap(app, av);
-        else renderFlight(app, *av);
+        else {
+            renderFlight(app, *av);
+            renderFlightOverlays(app, *av);
+        }
         nvEnd();
     } else if (mapMode) renderMap(app, av);
     else if (gfx::hdrBloomActive() && gfx::beginHdrPass()) {
@@ -4863,7 +4919,11 @@ void flightFrame(App& app) {
         gfx::endHdrPass(exposure, 0.30f);
         ui::beginFrameScale();
         grabWorldView();
-    } else renderFlight(app, *av);
+        renderFlightOverlays(app, *av);
+    } else {
+        renderFlight(app, *av);
+        renderFlightOverlays(app, *av);
+    }
     {
         Vector2 vp{ui::SW() / 2, ui::SH() / 2};
         if (W.hyper.active && !mapMode) {
@@ -5015,6 +5075,7 @@ void flightFrame(App& app) {
 
     // destroyed overlay
     if (av->destroyed && !modal) {
+        ui::setInputBlocked(app.settingsOpen || app.closeAsk);
         dim(0.45f);
         float SW = ui::SW(), SH = ui::SH();
         Rectangle r{(SW - 480) / 2, (SH - 220) / 2, 480, 220};
@@ -5037,7 +5098,7 @@ void flightFrame(App& app) {
         }
     }
 
-    ui::setInputBlocked(app.settingsOpen);
+    ui::setInputBlocked(app.settingsOpen || app.closeAsk);
     av = W.activeVessel(); // a rewind or revert above replaced the vessel list
     if (!av) return;
     hyperModal(app, av);

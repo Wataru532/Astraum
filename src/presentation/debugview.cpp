@@ -10,6 +10,7 @@
 #include <cstdarg>
 #include <cstdio>
 #include <cstring>
+#include <mutex>
 #include <string>
 #include <thread>
 #include <vector>
@@ -108,8 +109,10 @@ void horizon(const World& W, const Vessel& v, Vec3d& up, Vec3d& north, Vec3d& ea
 }
 } // namespace
 
+std::mutex g_logMx;
 void noteLog(const char* line) {
     if (!line) return;
+    std::lock_guard<std::mutex> lk(g_logMx);
     auto grab = [&](const char* key, std::string& out) {
         const char* p = std::strstr(line, key);
         if (!p) return false;
@@ -153,8 +156,11 @@ void draw(App& app) {
     float gpu = gpumon::utilization();
     L.add(gpu >= 0 ? fmtS("GPU load %.0f %%   planet detail %d/16 (%s)", gpu, gfx::planetDetail(), app.adaptiveDetail ? "adaptive" : "fixed")
                    : fmtS("GPU load n/a   planet detail %d/16", gfx::planetDetail()));
-    if (!g_renderer.empty()) L.add("GL " + g_renderer);
-    if (!g_version.empty()) L.add("OpenGL " + g_version + (g_glsl.empty() ? "" : "   GLSL " + g_glsl));
+    {
+        std::lock_guard<std::mutex> lk(g_logMx);
+        if (!g_renderer.empty()) L.add("GL " + g_renderer);
+        if (!g_version.empty()) L.add("OpenGL " + g_version + (g_glsl.empty() ? "" : "   GLSL " + g_glsl));
+    }
     int mon = GetCurrentMonitor();
     L.add(fmtS("Window %dx%d px   render %dx%d   UI %.0fx%.0f (x%.2f)   monitor %d Hz", GetScreenWidth(), GetScreenHeight(), GetRenderWidth(),
                GetRenderHeight(), ui::SW(), ui::SH(), ui::scale(), GetMonitorRefreshRate(mon)));

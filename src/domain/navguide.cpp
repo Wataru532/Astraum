@@ -259,7 +259,7 @@ bool launchWindow(const World& W, int body, const Vec3d& siteFixed, const Vec3d&
     out.t = out.offDeg < 0.5 ? std::max(now, tMin - 180.0) : tMin;
     // the heading along the plane at the site then (the direction the plane moves through it)
     Vec3d up = U.bodyRot(body, tMin) * site;
-    Vec3d pole = b.poleFrame.col(2);
+    Vec3d pole = b.poleFrame.col(2) * (b.rotRate < 0 ? -1.0 : 1.0);
     Vec3d east = cross(pole, up);
     if (len(east) < 1e-9) east = anyPerp(up);
     east = norm(east);
@@ -531,7 +531,8 @@ BaseGuidance computeSurfaceTarget(const World& W, const Vessel& a, int B, const 
     if (a.rolling || ((a.isAircraft || a.rotorcraft) && body.atmTop > 0 && g.altGround < body.atmTop)) {
         g.mode = BaseMode::AirCruise;
         g.burn = len(pLZ - a.r) > 1.0 ? norm(pLZ - a.r) : Vec3d{};
-        g.message = trf("Fly heading {0} toward {1}.", std::to_string((int)std::lround(g.bearingDeg)) + "°", label);
+        int hdg = ((int)std::lround(g.bearingDeg) % 360 + 360) % 360;
+        g.message = trf("Fly heading {0} toward {1}.", std::to_string(hdg) + "°", label);
         return g;
     }
 
@@ -560,7 +561,8 @@ BaseGuidance computeSurfaceTarget(const World& W, const Vessel& a, int B, const 
             double cs = clampd((c.p / std::max(rLZ, 1.0) - 1.0) / c.e, -1.0, 1.0);
             double nAbs = std::acos(cs);
             double nuWrapped = std::atan2(std::sin(c.nu), std::cos(c.nu));
-            nuHit = nuWrapped <= 0 ? -nAbs : 0.0;
+            // On a closed orbit above the landing radius, even an ascending craft passes apoapsis and hits rLZ at -nAbs before periapsis (0)
+            nuHit = (c.e < 1.0 && len(a.r) > rLZ) ? -nAbs : (nuWrapped <= 0 ? -nAbs : 0.0);
         }
         double dtHit = timeToTrueAnomaly(c, nuHit);
         if (dtHit < 0 || dtHit > 8 * DAY) dtHit = timeToTrueAnomaly(c, 0);
@@ -653,13 +655,8 @@ BaseGuidance computeSurfaceTarget(const World& W, const Vessel& a, int B, const 
         double R1 = len(r1), rPe = rLZ + gateAlt;
         double aDeorbit = 0.5 * (R1 + rPe);
         double vReq = std::sqrt(std::max(0.0, body.GM * (2.0 / R1 - 1.0 / aDeorbit)));
-        Vec3d Hdes = cross(-norm(r1), uAimNow);
-        if (len(Hdes) < 1e-6) Hdes = H;
-        else {
-            Hdes = norm(Hdes);
-            if (dot(Hdes, H) < 0) Hdes = -Hdes;
-        }
-        Vec3d tDir = norm(cross(Hdes, norm(r1)));
+        // Deorbit takes place 180 deg opposite uAimNow (where cross(-r1, uAimNow) is singular); stay in the current plane H
+        Vec3d tDir = norm(cross(H, norm(r1)));
         Vec3d dvVec = tDir * vReq - v1;
         g.mode = BaseMode::Deorbit;
         g.tBurn = W.t + dtDep;

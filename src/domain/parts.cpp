@@ -897,7 +897,7 @@ DesignStats analyzeDesign(const Design& d) {
         st.genW += def.genW;
         st.drawW += def.drawW;
         st.torque += def.torque;
-        st.crew += def.crew;
+        if (def.kind == PK::Capsule) st.crew += def.crew;
         if (def.kind == PK::Capsule || def.kind == PK::Probe) st.hasControl = true;
         if (def.kind == PK::Hyperdrive) st.hasHyperdrive = true;
         if (def.kind == PK::Sail) st.hasSail = true;
@@ -923,6 +923,7 @@ DesignStats analyzeDesign(const Design& d) {
             const PartDef& rd = CATALOG.defs[ra.def];
             st.batteryJ += rd.batteryJ * ra.count;
             st.genW += rd.genW * ra.count;
+            st.drawW += rd.drawW * ra.count;
             st.solarW1AU += rd.solarArea * rd.solarEff * 1361.0 * ra.count;
             if (rd.kind == PK::Legs) st.hasLegs = true;
         }
@@ -1051,6 +1052,7 @@ bool designFromText(Design& d, const std::string& text) {
     std::string line;
     if (!std::getline(is, line) || !brand::hasTag(line, "DESIGN")) return false;
     Design out;
+    bool lastKept = false;
     while (std::getline(is, line)) {
         if (!line.empty() && line.back() == '\r') line.pop_back();
         std::istringstream ls(line);
@@ -1062,6 +1064,7 @@ bool designFromText(Design& d, const std::string& text) {
             if (!rest.empty() && rest[0] == ' ') rest.erase(0, 1);
             out.name = sanitizeName(rest);
         } else if (key == "part") {
+            lastKept = false;
             std::string id;
             PartInst p;
             ls >> id >> p.diam >> p.diam2 >> p.length >> p.cluster;
@@ -1075,7 +1078,9 @@ bool designFromText(Design& d, const std::string& text) {
             if (CATALOG.defs[def].radial) continue;
             if (out.stack.size() >= 64) break;
             out.stack.push_back(p);
+            lastKept = true;
         } else if (key == "radial") {
+            if (!lastKept) continue;
             std::string id;
             RadialAttach r;
             ls >> id >> r.count;

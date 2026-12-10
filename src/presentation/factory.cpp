@@ -515,6 +515,16 @@ void factoryUndoRedo(App& app, bool redo) {
     app.setStatus(redo ? "Redo" : "Undo");
 }
 
+void factoryResetHistory() {
+    fUndo.clear();
+    fRedo.clear();
+    fLast = {};
+    fLastText.clear();
+    fHistInit = false;
+    selected = -1;
+    multiSel.clear();
+}
+
 void factoryDebugUndo(App& app, bool redo) { factoryUndoRedo(app, redo); }
 // (autotest) the Save button, whether the overwrite dialog is up, and the choice to make in it (0 cancel, 1 new
 // name, 2 overwrite) on the next frame
@@ -595,7 +605,8 @@ void factoryFrame(App& app) {
         bx -= 8;
         return r;
     };
-    Rectangle rLaunch = topBtn(150, "", Icon::Rocket);
+    bool compactTop = W < 1460.0f;
+    Rectangle rLaunch = topBtn(compactTop ? 124.0f : 150.0f, "", Icon::Rocket);
     if (primaryButton(rLaunch, "LAUNCH", Icon::Rocket, !D.stack.empty() && !modal)) {
         app.lastWorkshop = Screen::Factory;
         app.lastLaunched = craftFromDesign(D);
@@ -606,7 +617,7 @@ void factoryFrame(App& app) {
         return;
     }
     Vessel* av = app.world.activeVessel();
-    Rectangle rFlight = topBtn(190, "", Icon::Play);
+    Rectangle rFlight = topBtn(compactTop ? 148.0f : 190.0f, "", Icon::Play);
     if (button(rFlight, "Return to flight", false, av != nullptr && !modal, Icon::Play)) {
         flightOnEnter(app);
         app.screen = Screen::Flight;
@@ -619,27 +630,27 @@ void factoryFrame(App& app) {
         app.screen = Screen::Menu;
         return;
     }
-    Rectangle rSave = topBtn(96, "", Icon::Save);
+    Rectangle rSave = topBtn(compactTop ? 78.0f : 96.0f, "", Icon::Save);
     if (button(rSave, "Save", false, !D.stack.empty() && !modal, Icon::Save)) openSaveAs(D.name);
     if (CheckCollisionPointRec(GetMousePosition(), rSave) && !modal) tooltip(keys::tip("Save design", keys::A::SaveDesign));
-    Rectangle rLoad = topBtn(96, "", Icon::Folder);
+    Rectangle rLoad = topBtn(compactTop ? 78.0f : 96.0f, "", Icon::Folder);
     if (button(rLoad, "Open", false, !modal, Icon::Folder)) {
         refreshSaved(app);
         loadOpen = true;
     }
-    Rectangle rCad = topBtn(150, "", Icon::Cube);
+    Rectangle rCad = topBtn(compactTop ? 122.0f : 150.0f, "", Icon::Cube);
     if (button(rCad, "Edit in CAD", false, !D.stack.empty() && !modal, Icon::Cube)) {
         cadSetCraft(app, craftFromDesign(D));
         app.screen = Screen::CAD;
         return;
     }
-    Rectangle rNew = topBtn(86, "", Icon::Plus);
+    Rectangle rNew = topBtn(compactTop ? 72.0f : 86.0f, "", Icon::Plus);
     if (button(rNew, "New", false, !modal, Icon::Plus)) confirmNew = true;
-    // launch site
     // launch site: the Earth sites, then the surface bases with a launch pad (click: next, right-click: previous)
-    Rectangle rSite{bx - 280, 10, 280, 36};
+    float siteW = std::clamp(bx - 252.0f, 110.0f, 280.0f);
+    Rectangle rSite{std::max(252.0f, bx - siteW), 10, siteW, 36};
     bool atBase = app.world.padSite().baseId > 0;
-    std::string siteLbl = fit(trf("Site: {0}", tr(app.world.launchSiteName())), 230, 16);
+    std::string siteLbl = fit(trf("Site: {0}", tr(app.world.launchSiteName())), std::max(40.0f, siteW - 50.0f), 16);
     if (button(rSite, siteLbl, atBase, !modal, atBase ? Icon::Base : Icon::Target)) app.world.cycleLaunchSite(1);
     if (CheckCollisionPointRec(GetMousePosition(), rSite) && !modal) {
         if (IsMouseButtonPressed(MOUSE_BUTTON_RIGHT)) app.world.cycleLaunchSite(-1);
@@ -782,13 +793,28 @@ void factoryFrame(App& app) {
         textC("Empty stack - add a command part first", sl, 15, col::faint);
     }
 
-    // selected part editor
-    float ey = sl.y + sl.height + 10;
+    // selected part editor (scrollable so radial groups never overflow into or erase the performance stats)
+    float editTop = sl.y + sl.height + 10;
+    float belowStack = R.y + R.height - editTop - 12;
+    float minStatH = std::min(190.0f, std::max(0.0f, belowStack * 0.45f));
+    float maxEditH = std::max(60.0f, belowStack - minStatH - 10.0f);
+    float editContentH = 36.0f;
+    if (selected >= 0 && selected < (int)D.stack.size()) {
+        const PartInst& ps = D.stack[selected];
+        const PartDef& ds = CATALOG.defs[ps.def];
+        editContentH = 44.0f + (ds.diamAdj ? 34.0f : 0.0f) + (ds.kind == PK::Adapter ? 34.0f : 0.0f) +
+                       (ds.lenAdj ? 34.0f : 0.0f) + (ds.clusterAdj ? 34.0f : 0.0f) + (ds.kind == PK::Tank ? 24.0f : 0.0f) +
+                       ps.radial.size() * 100.0f + 8.0f;
+    }
+    float editBoxH = std::min(editContentH, maxEditH);
+    Rectangle editR{R.x + 8, editTop, R.width - 16, editBoxH};
+    float editOff = beginScroll(4, editR, editContentH);
+    float ey = editR.y - editOff;
     if (selected >= 0 && selected < (int)D.stack.size()) {
         PartInst& p = D.stack[selected];
         const PartDef& d = CATALOG.defs[p.def];
-        text(fit(d.name, R.width - 180, 16, true), R.x + 16, ey + 6, 16, col::accent, true);
-        float ix = R.x + R.width - 16 - 4 * 36;
+        text(fit(d.name, editR.width - 164, 16, true), editR.x + 8, ey + 6, 16, col::accent, true);
+        float ix = editR.x + editR.width - 12 - 4 * 36;
         if (iconButton({ix, ey, 32, 32}, Icon::Up, false, "Move up", selected > 0 && !modal)) moveReq = -1;
         if (iconButton({ix + 36, ey, 32, 32}, Icon::Down, false, "Move down", selected + 1 < (int)D.stack.size() && !modal)) moveReq = 1;
         if (iconButton({ix + 72, ey, 32, 32}, Icon::Copy, false, "Duplicate", !modal && D.stack.size() < 60)) {
@@ -798,36 +824,37 @@ void factoryFrame(App& app) {
         } else if (iconButton({ix + 108, ey, 32, 32}, Icon::Trash, false, keys::tip("Remove", keys::A::Delete).c_str(), !modal)) {
             D.stack.erase(D.stack.begin() + selected);
             selected = std::min(selected, (int)D.stack.size() - 1);
-            ey = -1;
+            ey = -1e9f;
         }
-        if (ey >= 0 && selected >= 0) {
+        if (ey > -1e8f && selected >= 0) {
             PartInst& q = D.stack[selected];
             ey += 42;
-            if (d.diamAdj) { stepper(R.x + 16, ey, R.width - 32, d.kind == PK::Adapter ? "Top diameter" : "Diameter", q.diam, 0.05, 0.5, 12, 2, " m"); ey += 34; }
-            if (d.kind == PK::Adapter) { stepper(R.x + 16, ey, R.width - 32, "Bottom diameter", q.diam2, 0.05, 0.5, 12, 2, " m"); ey += 34; }
-            if (d.lenAdj) { stepper(R.x + 16, ey, R.width - 32, "Length", q.length, 0.5, 0.5, 80, 1, " m"); ey += 34; }
+            float ex = editR.x + 8, ew = editR.width - 20;
+            if (d.diamAdj) { stepper(ex, ey, ew, d.kind == PK::Adapter ? "Top diameter" : "Diameter", q.diam, 0.05, 0.5, 12, 2, " m"); ey += 34; }
+            if (d.kind == PK::Adapter) { stepper(ex, ey, ew, "Bottom diameter", q.diam2, 0.05, 0.5, 12, 2, " m"); ey += 34; }
+            if (d.lenAdj) { stepper(ex, ey, ew, "Length", q.length, 0.5, 0.5, 80, 1, " m"); ey += 34; }
             if (d.clusterAdj) {
                 double c = q.cluster;
-                if (stepper(R.x + 16, ey, R.width - 32, "Engine count", c, 1, 1, 19, 0, "")) q.cluster = (int)c;
+                if (stepper(ex, ey, ew, "Engine count", c, 1, 1, 19, 0, "")) q.cluster = (int)c;
                 ey += 34;
             }
             if (d.kind == PK::Tank) {
-                text(trf("Propellant {0}   ·   Dry {1}", massStr(tankCapacity(q)), massStr(partDryMass(q))), R.x + 16, ey + 4, 13, col::dim);
+                text(trf("Propellant {0}   ·   Dry {1}", massStr(tankCapacity(q)), massStr(partDryMass(q))), ex, ey + 4, 13, col::dim);
                 ey += 24;
             }
             for (size_t k = 0; k < q.radial.size(); k++) {
                 auto& ra = q.radial[k];
                 bool booster = CATALOG.defs[ra.def].kind == PK::SRB;
                 double c = ra.count;
-                if (stepper(R.x + 16, ey, R.width - 70, fit(CATALOG.defs[ra.def].name, 150, 15), c, 1, booster ? 2 : 1, booster ? 8 : 12, 0, ""))
+                if (stepper(ex, ey, ew - 38, fit(CATALOG.defs[ra.def].name, 150, 15), c, 1, booster ? 2 : 1, booster ? 8 : 12, 0, ""))
                     ra.count = (int)c;
-                if (iconButton({R.x + R.width - 50, ey, 30, 28}, Icon::Close, false, "Detach")) removeRadial = (int)k;
+                if (iconButton({editR.x + editR.width - 42, ey, 30, 28}, Icon::Close, false, "Detach")) removeRadial = (int)k;
                 ey += 32;
                 // free placement around the part: height along it and angle about the vehicle axis
-                stepper(R.x + 36, ey, R.width - 90, booster ? "Base height" : "Height", ra.offset, 0.25, -60, 120, 2, " m");
+                stepper(ex + 20, ey, ew - 58, booster ? "Base height" : "Height", ra.offset, 0.25, -60, 120, 2, " m");
                 ey += 32;
                 double a = ra.angle;
-                if (stepper(R.x + 36, ey, R.width - 90, "Angle", a, 5, -5, 365, 0, "°")) ra.angle = std::fmod(a + 360.0, 360.0);
+                if (stepper(ex + 20, ey, ew - 58, "Angle", a, 5, -5, 365, 0, "°")) ra.angle = std::fmod(a + 360.0, 360.0);
                 ey += 36;
             }
             if (removeRadial >= 0) q.radial.erase(q.radial.begin() + removeRadial);
@@ -837,12 +864,12 @@ void factoryFrame(App& app) {
             }
         }
     } else {
-        text("Select a part to edit it", R.x + 16, ey + 8, 14, col::faint);
-        ey += 30;
+        text("Select a part to edit it", editR.x + 8, ey + 8, 14, col::faint);
     }
+    endScroll();
 
     // stats
-    float sy = std::max(ey + 8, sl.y + sl.height + 60);
+    float sy = editR.y + editR.height + 8;
     float statAvail = R.y + R.height - sy - 18;
     if (statAvail >= 36.0f) {
         divider(R.x + 16, sy, R.width - 32);
@@ -990,11 +1017,12 @@ void factoryFrame(App& app) {
         std::string nm = cleanLineText(saveAsName, 48);
         bool ok = nm.find_first_not_of(' ') != std::string::npos;
         float by = r.y + r.height - 60;
-        if (button({r.x + 24, by, 140, 40}, "Cancel") || IsKeyPressed(KEY_ESCAPE)) {
+        bool keysOk = !ui::blockAll();
+        if (button({r.x + 24, by, 140, 40}, "Cancel") || (keysOk && IsKeyPressed(KEY_ESCAPE))) {
             saveAsOpen = false;
             ui::cancelEdit();
         } else if (primaryButton({r.x + r.width - 24 - 160, by, 160, 40}, "Save", Icon::Save, ok) ||
-                   (ok && (IsKeyPressed(KEY_ENTER) || IsKeyPressed(KEY_KP_ENTER)))) {
+                   (keysOk && ok && (IsKeyPressed(KEY_ENTER) || IsKeyPressed(KEY_KP_ENTER)))) {
             saveAsOpen = false;
             ui::cancelEdit();
             D.name = nm;

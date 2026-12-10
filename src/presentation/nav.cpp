@@ -155,12 +155,13 @@ void OrbitCam::update(double dt) {
 }
 
 bool project(const OrbitCam& c, Rectangle view, const Vec3d& p, Vector2& out) {
+    if (view.width <= 0.0f || view.height <= 0.0f) return false;
     Vec3d fwd, right, up;
     c.basis(fwd, right, up);
     Vec3d e = renderEye(c);
     Vec3d d = p - e;
     double x = dot(d, right), y = dot(d, up), z = dot(d, fwd);
-    double t = std::tan(c.fovy * 0.5 * DEG), aspect = view.width / std::max(1.0f, view.height);
+    double t = std::tan(c.fovy * 0.5 * DEG), aspect = std::max(1.0f, view.width) / std::max(1.0f, view.height);
     double nx, ny;
     if (c.ortho) {
         double hh = c.dist * t;
@@ -178,8 +179,9 @@ bool project(const OrbitCam& c, Rectangle view, const Vec3d& p, Vector2& out) {
 void viewRay(const OrbitCam& c, Rectangle view, Vector2 p, Vec3d& o, Vec3d& d) {
     Vec3d fwd, right, up;
     c.basis(fwd, right, up);
-    double nx = (p.x - view.x) / view.width * 2 - 1, ny = 1 - (p.y - view.y) / view.height * 2;
-    double t = std::tan(c.fovy * 0.5 * DEG), aspect = view.width / std::max(1.0f, view.height);
+    double vw = std::max(1.0f, view.width), vh = std::max(1.0f, view.height);
+    double nx = (p.x - view.x) / vw * 2 - 1, ny = 1 - (p.y - view.y) / vh * 2;
+    double t = std::tan(c.fovy * 0.5 * DEG), aspect = vw / vh;
     if (c.ortho) {
         double hh = c.dist * t;
         o = c.target + c.dir() * (c.dist + 2000.0) + right * (nx * hh * aspect) + up * (ny * hh);
@@ -197,6 +199,12 @@ bool handleMouse(OrbitCam& c, Rectangle view, bool hoverAllowed, const PickFn& p
     dm.x /= ui::scale();
     dm.y /= ui::scale();
     rightClick = false;
+    if (ui::inputBlocked()) {
+        dragMode = 0;
+        dragButton = -1;
+        rightPending = false;
+        return false;
+    }
     // finish drags
     if (dragMode != 0 && !IsMouseButtonDown(dragButton)) { dragMode = 0; dragButton = -1; }
     // right button: decide between click and orbit drag

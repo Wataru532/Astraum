@@ -1233,6 +1233,12 @@ static void gapGroups(const std::vector<Component>& comps, double tol, std::vect
         for (const Vec3d& p : loc) pts[i].push_back(k.pos + R * p);
         pts[i].push_back(k.pos);
     }
+    std::vector<double> rad(n, 0.0);
+    for (int i = 0; i < n; i++) {
+        double r = len(shapeHalfExtent(comps[i].shape, comps[i].dims));
+        for (const Vec3d& p : pts[i]) r = std::max(r, len(p - comps[i].pos));
+        rad[i] = r;
+    }
     group.assign(n, -1);
     std::vector<int> par(n);
     for (int i = 0; i < n; i++) par[i] = i;
@@ -1240,8 +1246,7 @@ static void gapGroups(const std::vector<Component>& comps, double tol, std::vect
     for (int i = 0; i < n; i++)
         for (int j = i + 1; j < n; j++) {
             if (find(i) == find(j)) continue;
-            Vec3d hi = shapeHalfExtent(comps[i].shape, comps[i].dims), hj = shapeHalfExtent(comps[j].shape, comps[j].dims);
-            if (len(comps[i].pos - comps[j].pos) > len(hi) + len(hj) + 2 * tol) continue;
+            if (len(comps[i].pos - comps[j].pos) > rad[i] + rad[j] + 2 * tol) continue;
             bool touch = false;
             for (const Vec3d& p : pts[i]) if (insideInflated(comps[j], p, tol)) { touch = true; break; }
             if (!touch)
