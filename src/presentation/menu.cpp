@@ -666,14 +666,18 @@ void menuFrame_(App& app) {
     float btnStep = SH < 820.0f ? 52.0f : 62.0f;
     float btnH = SH < 820.0f ? 44.0f : 50.0f;
     float x = SW * 0.08f, y = std::clamp(SH * 0.18f, 32.0f, SH * 0.22f);
-    if (y + 130.0f + nBtns * btnStep > SH - 28.0f) {
-        y = std::max(24.0f, SH - 28.0f - 130.0f - nBtns * btnStep);
+    float titleW = 0, inkTop = 0, inkBot = 0;
+    measureBrandInk("ASTRAUM", 52, titleW, inkTop, inkBot);
+    float inkH = std::max(32.0f, inkBot - inkTop);
+    float titleBlockH = inkH + 34.0f;
+    if (y + titleBlockH + nBtns * btnStep > SH - 28.0f) {
+        y = std::max(24.0f, SH - 28.0f - titleBlockH - nBtns * btnStep);
     }
-    icon(Icon::Rocket, {x, y + 6, 42, 42}, col::accent);
-    text("ASTRAUM", x + 58, y, 52, col::text, true);
-    wrap("Design spacecraft. Fly them with real orbital mechanics. Explore the Solar System and the nearest stars.",
-         x + 2, y + 70, std::min(SW * 0.6f, 900.0f), 17, col::dim);
-    y += 126;
+    float iconSz = std::round(inkH * 1.08f);
+    float centerY = y + inkH * 0.5f;
+    icon(Icon::Rocket, {x, std::round(centerY - iconSz * 0.5f), iconSz, iconSz}, col::accent);
+    textBrand("ASTRAUM", x + iconSz + 16.0f, y - inkTop, 52, col::text);
+    y += titleBlockH;
     // the maps on disk (looked up again now and then: cheap, and new saves appear)
     static double mapsChecked = -10;
     static bool hasMaps = false;

@@ -2417,7 +2417,14 @@ bool uiTestStep(App& app) {
     if (f == 231) flightDebugRecover();
     if (f == 234) check(app.screen == Screen::Factory && (!W.activeVessel() || W.activeVessel()->name != app.lastLaunched.name),
                         "recovered: the vessel removed, the factory shown");
-    if (f == 235) {
+    // Title screen check across EN / JA / DE (unified Latin title font, rocket icon alignment, no subtitle)
+    if (f == 235) { app.gameStarted = false; app.screen = Screen::Menu; app.lang = i18n::EN; ui::setLanguage(i18n::EN); }
+    if (f == 238) shot("88_menu_en.png");
+    if (f == 239) { app.lang = i18n::JA; ui::setLanguage(i18n::JA); }
+    if (f == 242) shot("88_menu_ja.png");
+    if (f == 243) { app.lang = i18n::DE; ui::setLanguage(i18n::DE); }
+    if (f == 246) shot("88_menu_de.png");
+    if (f == 247) {
         std::fprintf(T.log, "uitest: %s (%d failed)\n", bad ? "FAIL" : "all ok", bad);
         return false;
     }

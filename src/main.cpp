@@ -113,7 +113,11 @@ struct StartupSplash {
         }
 
         // title & version badge
-        textC("ASTRAUM", {cx - 220.0f, cy + 12.0f, 440.0f, 42.0f}, 34, col::text, true);
+        {
+            float tw = 0, tTop = 0, tBot = 0;
+            measureBrandInk("ASTRAUM", 34, tw, tTop, tBot);
+            textBrand("ASTRAUM", cx - tw * 0.5f, cy + 12.0f + (42.0f - (tBot - tTop)) * 0.5f - tTop, 34, col::text);
+        }
         {
             std::string ver = APP_VERSION;
             Vector2 vm = measureRaw(ver, 12, true);

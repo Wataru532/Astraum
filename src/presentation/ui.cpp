@@ -15,12 +15,12 @@
 
 namespace ui {
 namespace {
-Font fR16, fR32, fB16, fB32, fNative;
-bool fontsOk = false, nativeOk = false;
+Font fR16, fR32, fB16, fB32, fNative, fBrand;
+bool fontsOk = false, nativeOk = false, brandOk = false;
 float g_scale = 1.0f;      // text-size setting (em size relative to the authored 14 px = 11 pt)
 // raylib sizes fonts by line height (ascent - descent), not by em. These ratios convert an
 // em-based size (what "pt" means) into raylib's size for the loaded fonts.
-float g_lineRatio = 1.33f, g_nativeRatio = 1.10f;
+float g_lineRatio = 1.33f, g_nativeRatio = 1.10f, g_brandRatio = 1.33f;
 float g_ui = 1.0f;         // logical -> physical
 float g_fontPx = 0;        // physical scale the font atlases were built for
 int g_lang = 0;
@@ -336,12 +336,25 @@ void init(int lang) {
         if (nr > 0) g_nativeRatio = nr;
         nativeOk = fNative.texture.id != 0;
     }
+    // dedicated Latin bold title font so the "ASTRAUM" wordmark is identical across all languages
+    std::string brand = firstExisting({"segoeuisb.ttf", "segoeuib.ttf", "arialbd.ttf"});
+    if (!brand.empty()) {
+        int n = 0;
+        int* raw = LoadCodepoints("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 -.", &n);
+        std::vector<int> cps(raw, raw + n);
+        UnloadCodepoints(raw);
+        fBrand = loadFont(brand, 96, cps);
+        float br = fontLineRatio(brand);
+        if (br > 0) g_brandRatio = br;
+        brandOk = fBrand.texture.id != 0;
+    }
     setLanguage(lang);
 }
 
 void shutdown() {
     unloadFonts();
-    if (nativeOk) UnloadFont(fNative);
+    if (nativeOk) { UnloadFont(fNative); fNative = {}; nativeOk = false; }
+    if (brandOk) { UnloadFont(fBrand); fBrand = {}; brandOk = false; }
 }
 
 void setTextScale(float s) {
@@ -391,6 +404,40 @@ void textNative(const std::string& s, Rectangle r, float size, Color c) {
     size *= g_scale * g_nativeRatio;
     Vector2 m = MeasureTextEx(fNative, s.c_str(), size, 0);
     DrawTextEx(fNative, s.c_str(), {std::round(r.x + (r.width - m.x) / 2), std::round(r.y + (r.height - m.y) / 2)}, size, 0, c);
+}
+
+void measureBrandInk(const std::string& s, float size, float& width, float& inkTop, float& inkBot) {
+    Font f = brandOk ? fBrand : pick(size * g_scale * g_lineRatio, true);
+    float ratio = brandOk ? g_brandRatio : g_lineRatio;
+    float drawSz = size * g_scale * ratio;
+    Vector2 m = MeasureTextEx(f, s.c_str(), drawSz, 0.0f);
+    width = m.x;
+    float sf = f.baseSize > 0 ? drawSz / (float)f.baseSize : 1.0f;
+    float top = 1e9f, bot = -1e9f;
+    for (size_t i = 0; i < s.size();) {
+        int cp = nextCp(s, i);
+        if (cp <= 32) continue;
+        int idx = GetGlyphIndex(f, cp);
+        if (idx >= 0 && idx < f.glyphCount) {
+            float gTop = f.glyphs[idx].offsetY * sf;
+            float gBot = (f.glyphs[idx].offsetY + f.recs[idx].height) * sf;
+            top = std::min(top, gTop);
+            bot = std::max(bot, gBot);
+        }
+    }
+    if (top < bot) {
+        inkTop = top;
+        inkBot = bot;
+    } else {
+        inkTop = 0.0f;
+        inkBot = m.y;
+    }
+}
+
+void textBrand(const std::string& s, float x, float y, float size, Color c) {
+    if (!brandOk) { textRaw(s, x, y, size, c, true); return; }
+    float drawSz = size * g_scale * g_brandRatio;
+    DrawTextEx(fBrand, s.c_str(), {std::round(x), std::round(y)}, drawSz, 0.0f, c);
 }
 
 float wrap(const std::string& src, float x, float y, float width, float size, Color c, float maxY) {

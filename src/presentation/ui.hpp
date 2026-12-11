@@ -52,6 +52,9 @@ void setLanguage(int lang);           // switches translation and reloads fonts
 void setTextScale(float s);
 float textScale();
 void textNative(const std::string& s, Rectangle r, float size, Color c); // CJK-capable, untranslated
+// dedicated Latin bold wordmark font (identical across EN / JA / DE) with exact vertical ink bounds
+void textBrand(const std::string& s, float x, float y, float size, Color c);
+void measureBrandInk(const std::string& s, float size, float& width, float& inkTop, float& inkBot);
 // word-wrapped (CJK aware) translated text; returns y after the last line
 float wrap(const std::string& s, float x, float y, float width, float size, Color c, float maxY = 1e9f);
 void beginFrame();
