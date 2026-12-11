@@ -431,16 +431,42 @@ void settingsModal(App& app) {
     text("MEMORY", rx, y, 13, col::dim, true);
     y += 24;
     const mem::Status& ms = mem::status();
-    float frac = (float)((double)ms.process / mem::BUDGET);
+    float frac = (float)((double)ms.process / std::max<size_t>(mem::budget(), 1));
     bar({rx, y, colW, 8}, std::min(1.0f, frac), ms.pressure == mem::Hard ? col::bad : ms.pressure == mem::Soft ? col::warn : col::good);
     y += 16;
-    text(trf("{0} MB used of {1} MB", std::to_string(ms.process / mem::MB), std::to_string(mem::BUDGET / mem::MB)), rx, y, 14, col::text);
+    text(trf("{0} MB used of {1} MB", std::to_string(ms.process / mem::MB), std::to_string(mem::budget() / mem::MB)), rx, y, 14, col::text);
     y += 22;
     text(trf("Aerodynamics cache: {0} MB  ·  system free: {1} MB", std::to_string(aeroCacheBytes() / mem::MB), std::to_string(ms.sysAvail / mem::MB)),
          rx, y, 13, col::dim);
     y += 20;
     text(trf("Planet surface cache (GPU): {0} MB", std::to_string(gfx::bakedFieldBytes() / mem::MB)), rx, y, 13, col::dim);
-    y += 28;
+    y += 26;
+    {
+        auto applyMemLimit = [&](int mb) {
+            app.memoryLimitMB = std::clamp(mb, mem::MIN_BUDGET_MB, mem::MAX_BUDGET_MB);
+            mem::setBudgetMB(app.memoryLimitMB);
+            setAeroCacheBudget(mem::aeroCacheBudget());
+            app.world.setHistoryBudget(mem::historyBudget());
+        };
+        const std::string lbl = tr("Memory limit");
+        text(lbl, rx, y + 6, 15, col::text);
+        const float fieldW = 82;
+        float labelW = std::min(colW * 0.45f, std::max(118.0f, measure(lbl, 15).x + 14.0f));
+        double valGB = app.memoryLimitMB / 1024.0;
+        bool done = false;
+        if (slider({rx + labelW, y, colW - labelW - fieldW - 14, 30}, valGB, mem::MIN_BUDGET_MB / 1024.0, mem::MAX_BUDGET_MB / 1024.0, 0.5, 7121,
+                   &done)) {
+            applyMemLimit((int)std::lround(valGB * 1024.0));
+        }
+        double typedGB = app.memoryLimitMB / 1024.0;
+        if (numberField({rx + colW - fieldW, y + 1, fieldW, 28}, typedGB, 1, " GB", 7122, mem::MIN_BUDGET_MB / 1024.0,
+                        mem::MAX_BUDGET_MB / 1024.0)) {
+            applyMemLimit((int)std::lround(typedGB * 1024.0));
+            done = true;
+        }
+        if (done) savePrefs(app);
+        y += 38;
+    }
     // ---- controls
     text("CONTROLS", rx, y, 13, col::dim, true);
     y += 24;

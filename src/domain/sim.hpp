@@ -1,5 +1,6 @@
 // Simulation world: vessels (free-form rigid bodies), physics integration, time warp, hyperspace, saving
 #pragma once
+#include <algorithm>
 #include <cstdint>
 #include <deque>
 #include <map>
@@ -268,9 +269,11 @@ struct World {
     std::deque<LogEntry> missionLog;
     std::deque<WorldSnapshot> history;  // since the last launch, every ~2 s of game time (10 min kept)
     double historyReal = -1e9;
+    size_t historyBudgetBytes = 256u << 20;
+    void setHistoryBudget(size_t bytes) { historyBudgetBytes = std::max<size_t>(bytes, (size_t)64 << 20); }
     void recordHistory(bool force);
     double rewindReach() const;         // how far back the history goes [s] (0: nothing to rewind)
-    bool rewind(double seconds);        // back to the newest state at least `seconds` ago
+    bool rewind(double seconds);        // back to the recorded state closest to `seconds` ago
     HyperJump hyper;
     double realTime = 0;
     ControlInput input;

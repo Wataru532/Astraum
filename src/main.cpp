@@ -353,6 +353,9 @@ int main(int argc, char** argv) {
     App app;
     ensureDirs(app);
     loadPrefs(app);
+    mem::setBudgetMB(app.memoryLimitMB);
+    setAeroCacheBudget(mem::aeroCacheBudget());
+    app.world.setHistoryBudget(mem::historyBudget());
     keys::load(keysFile(app));
     for (int i = 1; i + 1 < argc; i++)
         if (std::strcmp(argv[i], "--fpslimit") == 0) app.fpsLimit = std::clamp(std::atoi(argv[i + 1]), 0, 3); // this run only
@@ -493,7 +496,7 @@ int main(int argc, char** argv) {
             crash::breadcrumb("memory pressure %s: process %zu MB, system free %zu MB", hard ? "hard" : "soft", ms.process / mem::MB,
                               ms.sysAvail / mem::MB);
             app.world.trimMemory(hard);
-            trimAeroCache(hard ? 0 : mem::CACHE_BUDGET / 4);
+            trimAeroCache(hard ? 0 : mem::aeroCacheBudget() / 4);
             gfx::trimCaches(hard);
             cadTrimMemory(hard);
             mem::compactHeap();

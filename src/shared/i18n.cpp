@@ -718,6 +718,7 @@ const E TABLE[] = {
     {"Crash report copied to the clipboard", "クラッシュレポートをクリップボードにコピーしました", "Absturzbericht in die Zwischenablage kopiert"},
 
     {"MEMORY", "メモリ", "SPEICHER"},
+    {"Memory limit", "メモリ上限", "Speicherlimit"},
     {"{0} MB used of {1} MB", "{0} MB 使用中 / 上限 {1} MB", "{0} MB von {1} MB belegt"},
     {"Aerodynamics cache: {0} MB  ·  system free: {1} MB", "空力キャッシュ: {0} MB  ·  システム空き: {1} MB", "Aerodynamik-Cache: {0} MB  ·  System frei: {1} MB"},
     {"Caches are released automatically before the limit is reached, so the game does not slow down from paging.",

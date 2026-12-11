@@ -49,6 +49,7 @@ void loadPrefs(App& app) {
         if (key == "crafttex") app.craftTextures = v != 0;
         if (key == "crafttexq") app.craftTexQuality = std::clamp(v, 0, 1);
         if (key == "hdrbloom") app.hdrBloom = v != 0;
+        if (key == "memlimit" && v >= 2048 && v <= 32768) app.memoryLimitMB = v;
         if (key == "autosave" && (v == 0 || v == 1 || v == 3 || v == 5 || v == 10)) app.autosaveMin = v;
         if (key == "fpslimit" && v >= 0 && v < 4) app.fpsLimit = v;
         if (key == "showfps") app.showFps = v != 0;
@@ -75,7 +76,7 @@ void savePrefs(const App& app) {
     if (g_prefsReadOnly || app.dataDir.empty()) return;
     std::ostringstream f;
     f << "version 2\nlang " << app.lang << "\ntextsize " << app.textSize << "\nreversezoom " << (app.reverseZoom ? 1 : 0) << "\nsfxpct "
-      << std::clamp(app.volumePct, 0, 100) << "\nmusic " << (app.music ? 1 : 0) << "\nmusicpct " << std::clamp(app.musicPct, 0, 100) << "\nterrainq " << app.terrainQuality << "\ndetailrange " << std::clamp(app.detailRange, 50, 400) << "\npbr " << (app.physicalShading ? 1 : 0) << "\nshadows " << (app.realShadows ? 1 : 0) << "\nshadowq " << app.shadowQuality << "\ncrafttex " << (app.craftTextures ? 1 : 0) << "\ncrafttexq " << std::clamp(app.craftTexQuality, 0, 1) << "\nhdrbloom " << (app.hdrBloom ? 1 : 0) << "\nautosave " << app.autosaveMin << "\nfpslimit " << app.fpsLimit << "\nshowfps " << (app.showFps ? 1 : 0) << "\nadaptive " << (app.adaptiveDetail ? 1 : 0) << "\nbelts " << (app.showBelts ? 1 : 0) << "\nfullscreen " << (app.fullscreen ? 1 : 0) << "\nuisize " << app.uiSize
+      << std::clamp(app.volumePct, 0, 100) << "\nmusic " << (app.music ? 1 : 0) << "\nmusicpct " << std::clamp(app.musicPct, 0, 100) << "\nterrainq " << app.terrainQuality << "\ndetailrange " << std::clamp(app.detailRange, 50, 400) << "\npbr " << (app.physicalShading ? 1 : 0) << "\nshadows " << (app.realShadows ? 1 : 0) << "\nshadowq " << app.shadowQuality << "\ncrafttex " << (app.craftTextures ? 1 : 0) << "\ncrafttexq " << std::clamp(app.craftTexQuality, 0, 1) << "\nhdrbloom " << (app.hdrBloom ? 1 : 0) << "\nmemlimit " << std::clamp(app.memoryLimitMB, 2048, 32768) << "\nautosave " << app.autosaveMin << "\nfpslimit " << app.fpsLimit << "\nshowfps " << (app.showFps ? 1 : 0) << "\nadaptive " << (app.adaptiveDetail ? 1 : 0) << "\nbelts " << (app.showBelts ? 1 : 0) << "\nfullscreen " << (app.fullscreen ? 1 : 0) << "\nuisize " << app.uiSize
       << "\ntutorials2 " << (app.tutorialsDone & 0xFFFFu) << "\n";
     writeFileAtomic(app.dataDir + "\\prefs.txt", f.str());
 }

@@ -1223,6 +1223,24 @@ void multiPanel(App& app, Rectangle R) {
         }
         y += 40;
     }
+    // payload (carried in the payload bay and released from it in space as a vessel of its own)
+    {
+        bool anyEligible = false, allCargo = true;
+        for (int i : selSet) {
+            if (c.comps[i].func == Func::CargoBay) continue;
+            anyEligible = true;
+            if (c.comps[i].cargo == 0) allCargo = false;
+        }
+        if (anyEligible) {
+            bool cg = allCargo;
+            if (toggle({x, y, w, 30}, "Payload (released from the bay)", cg)) {
+                for (int i : selSet)
+                    if (c.comps[i].func != Func::CargoBay) c.comps[i].cargo = cg ? 1 : 0;
+                changed = true;
+            }
+            y += 36;
+        }
+    }
     double mass = 0;
     for (int i : selSet) {
         Craft one;

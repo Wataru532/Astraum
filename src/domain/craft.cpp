@@ -1155,6 +1155,7 @@ struct AeroCacheEntry {
 };
 std::list<AeroCacheEntry> g_aeroCache; // front = most recently used
 size_t g_aeroCacheBytes = 0;
+size_t g_aeroCacheBudget = AERO_CACHE_BUDGET;
 std::mutex g_aeroMutex;
 
 } // namespace
@@ -1181,6 +1182,15 @@ size_t aeroTableBytes(const AeroTable& t) {
 size_t aeroCacheBytes() {
     std::lock_guard<std::mutex> lk(g_aeroMutex);
     return g_aeroCacheBytes;
+}
+
+void setAeroCacheBudget(size_t bytes) {
+    std::lock_guard<std::mutex> lk(g_aeroMutex);
+    g_aeroCacheBudget = std::max<size_t>(bytes, (size_t)64 * 1024 * 1024);
+    while (g_aeroCacheBytes > g_aeroCacheBudget && g_aeroCache.size() > 1) {
+        g_aeroCacheBytes -= g_aeroCache.back().bytes;
+        g_aeroCache.pop_back();
+    }
 }
 
 void trimAeroCache(size_t keepBytes) {
@@ -1212,7 +1222,7 @@ std::shared_ptr<AeroTable> aeroTableCached(const std::vector<Component>& comps) 
         }
     g_aeroCache.push_front({key, comps.size(), bytes, tab});
     g_aeroCacheBytes += bytes;
-    while (g_aeroCacheBytes > AERO_CACHE_BUDGET && g_aeroCache.size() > 1) {
+    while (g_aeroCacheBytes > g_aeroCacheBudget && g_aeroCache.size() > 1) {
         g_aeroCacheBytes -= g_aeroCache.back().bytes;
         g_aeroCache.pop_back();
     }

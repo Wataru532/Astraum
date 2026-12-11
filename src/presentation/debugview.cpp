@@ -170,9 +170,9 @@ void draw(App& app) {
     L.gap();
     L.head("Memory");
     const mem::Status& ms = mem::status();
-    L.add(fmtS("Process %zu MB of %zu MB budget   system free %zu / %zu MB   trims %d", ms.process / mem::MB, mem::BUDGET / mem::MB,
+    L.add(fmtS("Process %zu MB of %zu MB budget   system free %zu / %zu MB   trims %d", ms.process / mem::MB, mem::budget() / mem::MB,
                ms.sysAvail / mem::MB, ms.sysTotal / mem::MB, ms.trims),
-          ms.process > mem::SOFT ? col::warn : Color{225, 230, 238, 255});
+          ms.process > mem::softBudget() ? col::warn : Color{225, 230, 238, 255});
     L.add(fmtS("Aero tables %.1f MB   planet fields %.1f MB   rewind states %zu", aeroCacheBytes() / (double)mem::MB,
                gfx::bakedFieldBytes() / (double)mem::MB, W.history.size()));
     L.gap();

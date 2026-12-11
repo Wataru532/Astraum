@@ -135,11 +135,11 @@ BEGIN
         BLOCK "040904B0"
         BEGIN
             VALUE "FileDescription", "Astraum - space exploration simulator"
-            VALUE "FileVersion", "1.3.0-beta.5"
+            VALUE "FileVersion", "1.3.0-beta.6"
             VALUE "InternalName", "Astraum"
             VALUE "OriginalFilename", "Astraum.exe"
             VALUE "ProductName", "Astraum"
-            VALUE "ProductVersion", "1.3.0-beta.5"
+            VALUE "ProductVersion", "1.3.0-beta.6"
         END
     END
     BLOCK "VarFileInfo"

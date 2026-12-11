@@ -4,13 +4,37 @@
 #include <windows.h>
 #include <psapi.h>
 #include <malloc.h>
+#include <algorithm>
 #include "mem.hpp"
 
 namespace mem {
 namespace {
 Status g_st;
 double g_lastSample = -1e9;
+int g_budgetMB = DEFAULT_BUDGET_MB;
+
+Pressure computePressure(const Status& st) {
+    Pressure p = Normal;
+    if (st.process > softBudget() || (st.sysAvail && st.sysAvail < 1536 * MB)) p = Soft;
+    if (st.process > hardBudget() || (st.sysAvail && st.sysAvail < 640 * MB)) p = Hard;
+    return p;
+}
 } // namespace
+
+void setBudgetMB(int mb) {
+    g_budgetMB = std::clamp(mb, MIN_BUDGET_MB, MAX_BUDGET_MB);
+    g_st.pressure = computePressure(g_st);
+}
+int budgetMB() { return g_budgetMB; }
+size_t budget() { return (size_t)g_budgetMB * MB; }
+size_t softBudget() { return budget() * 3 / 4; }
+size_t hardBudget() {
+    size_t b = budget();
+    size_t margin = std::min<size_t>(256 * MB, b / 8);
+    return b > margin ? b - margin : b;
+}
+size_t aeroCacheBudget() { return std::clamp<size_t>(budget() * 3 / 16, 256 * MB, 4096 * MB); }
+size_t historyBudget() { return std::clamp<size_t>(budget() / 16, 64 * MB, 1024 * MB); }
 
 Pressure update(double now) {
     if (now - g_lastSample < 0.5) return Normal;
@@ -24,9 +48,7 @@ Pressure update(double now) {
         g_st.sysTotal = (size_t)ms.ullTotalPhys;
     }
     // the system running out of RAM causes paging just like exceeding our own budget
-    Pressure p = Normal;
-    if (g_st.process > SOFT || (g_st.sysAvail && g_st.sysAvail < 1536 * MB)) p = Soft;
-    if (g_st.process > BUDGET - 256 * MB || (g_st.sysAvail && g_st.sysAvail < 640 * MB)) p = Hard;
+    Pressure p = computePressure(g_st);
     g_st.pressure = p;
     if (p == Normal) return Normal;
     if (now - g_st.lastTrim < (p == Hard ? 2.0 : 8.0)) return Normal;

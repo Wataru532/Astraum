@@ -1,13 +1,22 @@
-// Memory budget: the process may use up to ~4 GB. Caches are trimmed before that (or when the
-// system itself runs short of RAM) so the game never starts paging.
+// Memory budget: user-configurable process memory limit (default 4 GB, range 2..32 GB). Caches are
+// trimmed before the budget is reached (or when the system itself runs short of RAM) so the game
+// never starts paging.
 #pragma once
 #include <cstddef>
 
 namespace mem {
 constexpr size_t MB = 1024 * 1024;
-constexpr size_t BUDGET = 4096 * MB;     // total the user allowed
-constexpr size_t SOFT = 3072 * MB;       // start trimming caches here
-constexpr size_t CACHE_BUDGET = 768 * MB; // aero-table cache (rebuild cost ~1 s per large craft; = AERO_CACHE_BUDGET of the domain)
+constexpr int MIN_BUDGET_MB = 2048;
+constexpr int MAX_BUDGET_MB = 32768;
+constexpr int DEFAULT_BUDGET_MB = 4096;
+
+void setBudgetMB(int mb);
+int budgetMB();
+size_t budget();          // total the user allowed [bytes]
+size_t softBudget();      // start trimming caches here [bytes]
+size_t hardBudget();      // aggressive trim threshold [bytes]
+size_t aeroCacheBudget(); // aero-table cache cap [bytes]
+size_t historyBudget();   // rewind-history buffer cap [bytes]
 
 enum Pressure { Normal = 0, Soft = 1, Hard = 2 };
 struct Status {

@@ -755,6 +755,58 @@ bool rewindTestStep(App& app) {
     std::fprintf(T.log, "rewind test: Back 3 min: %s, MET %.1f s, landed %d, propellant %.0f kg (full %.0f kg) -> %s\n", ok2 ? "done" : "refused",
                  W.t - T.rwLaunch, (int)v->landed, propOnBoard(*v), full,
                  ok2 && W.t - T.rwLaunch < 3 && propOnBoard(*v) >= full * 0.98 ? "ok" : "FAIL");
+    // ---- regression: repeated memory trims must NOT destroy recent 30 s rewind granularity
+    {
+        World tw;
+        tw.newGame(Settings{});
+        tw.launch(craftFromDesign(builtinTemplates()[0]));
+        double t0 = tw.t;
+        for (int s = 0; s < 120; s++) {
+            for (int k = 0; k < 20; k++) tw.update(0.05);
+            if (s % 8 == 7) tw.trimMemory(false); // simulate continuous soft pressure
+        }
+        double tBeforeSoft = tw.t;
+        bool okSoft = tw.rewind(30);
+        double backSoft = tBeforeSoft - tw.t;
+        std::fprintf(T.log, "rewind test: Back 30 s after repeated soft trims: ok=%d back=%.1f s (MET %.1f -> %.1f) -> %s\n", (int)okSoft, backSoft,
+                     tBeforeSoft - t0, tw.t - t0, (okSoft && backSoft >= 26.0 && backSoft <= 34.0) ? "ok" : "FAIL");
+
+        // Now fly 60 s more and trigger repeated hard trims
+        for (int s = 0; s < 60; s++) {
+            for (int k = 0; k < 20; k++) tw.update(0.05);
+            if (s % 10 == 9) tw.trimMemory(true);
+        }
+        double tBeforeHard = tw.t;
+        bool okHard = tw.rewind(30);
+        double backHard = tBeforeHard - tw.t;
+        std::fprintf(T.log, "rewind test: Back 30 s after repeated hard trims: ok=%d back=%.1f s -> %s\n", (int)okHard, backHard,
+                     (okHard && backHard >= 22.0 && backHard <= 38.0) ? "ok" : "FAIL");
+
+        // Regression: after a 5-minute jump + 15 s of normal flight, Back 30 s must NOT jump back 5 minutes
+        tw.jumpTo(tw.t + 300.0);
+        double tAfterJump = tw.t;
+        for (int s = 0; s < 15; s++)
+            for (int k = 0; k < 20; k++) tw.update(0.05);
+        double tBeforeGap = tw.t;
+        bool okGap = tw.rewind(30);
+        double backGap = tBeforeGap - tw.t;
+        std::fprintf(T.log, "rewind test: Back 30 s 15 s after 300 s jump: ok=%d back=%.1f s (postJump=%.1f s) -> %s\n", (int)okGap, backGap,
+                     tw.t - tAfterJump, (okGap && backGap >= 10.0 && backGap <= 25.0) ? "ok" : "FAIL");
+    }
+    // ---- memory budget configuration check
+    {
+        int prevMB = mem::budgetMB();
+        mem::setBudgetMB(8192);
+        bool ok8 = mem::budgetMB() == 8192 && mem::budget() == 8192ULL * mem::MB && mem::softBudget() == 6144ULL * mem::MB &&
+                   mem::aeroCacheBudget() == 1536ULL * mem::MB;
+        mem::setBudgetMB(100); // clamped to MIN_BUDGET_MB
+        bool okMin = mem::budgetMB() == mem::MIN_BUDGET_MB;
+        mem::setBudgetMB(999999); // clamped to MAX_BUDGET_MB
+        bool okMax = mem::budgetMB() == mem::MAX_BUDGET_MB;
+        mem::setBudgetMB(prevMB);
+        std::fprintf(T.log, "mem budget test: 8GB=%d minClamp=%d maxClamp=%d -> %s\n", (int)ok8, (int)okMin, (int)okMax,
+                     (ok8 && okMin && okMax) ? "ok" : "FAIL");
+    }
     return false;
 }
 
@@ -2555,6 +2607,56 @@ bool airTestStep(App& app) {
         testBankTurn("Boeing 787-9 Dreamliner", 160.0, 0.78, true);
         testBankTurn("Airbus A350-900", 160.0, 0.78, true);
         testBankTurn("Airbus A320neo", 145.0, 0.75, true);
+        // ---- gliding Space Shuttle banked-turn verification (SAS Stability & SAS Off)
+        auto testShuttleGlideBank = [&](bool sasOn) {
+            World tw;
+            tw.newGame(Settings{});
+            int earth = tw.U.find("Earth");
+            Craft sh = craftNamed("Albatross Space Shuttle"), orb;
+            orb.name = "Albatross Orbiter";
+            for (const Component& k : sh.comps)
+                if (k.stage == 2 && k.cargo == 0) orb.comps.push_back(k);
+            tw.launchAircraft(orb, earth);
+            Vessel* tv = tw.activeVessel();
+            Vec3d up0 = norm(tv->r), nose0 = tv->q.rotate({0, 0, 1}), right0 = -tv->q.rotate({1, 0, 0});
+            tv->landed = false;
+            tv->rolling = false;
+            tv->legsDeployed = false;
+            tv->r = up0 * (len(tv->r) + 4500.0);
+            tv->v = cross(tw.U.angVel(tv->ref), tv->r) + nose0 * 175.0 - up0 * 22.0;
+            tv->throttle = 0.0;
+            tv->sas = sasOn ? SAS::Stability : SAS::Off;
+            double maxBank = 0, turnDeg = 0, noseTurnDeg = 0;
+            for (int st = 0; st < 320 && !tv->destroyed; st++) {
+                Vec3d u = norm(tv->r);
+                double bank = std::atan2(dot(tv->q.rotate({1, 0, 0}), u), dot(tv->q.rotate({0, 1, 0}), u)) / DEG;
+                maxBank = std::max(maxBank, bank);
+                ControlInput ci{};
+                if (st < 80 && bank < 35.0) ci.roll = 1.0;
+                else if (bank > 42.0) ci.roll = -0.3;
+                if (!sasOn && bank > 15.0) ci.pitch = -0.25;
+                tw.input = ci;
+                tw.update(0.05);
+            }
+            Vec3d vh = tw.surfaceVel(*tv);
+            Vec3d uEnd = norm(tv->r);
+            double spEnd = len(vh);
+            vh = vh - uEnd * dot(vh, uEnd);
+            Vec3d nEnd = tv->q.rotate({0, 0, 1});
+            nEnd = nEnd - uEnd * dot(nEnd, uEnd);
+            if (len(vh) > 1 && len(nEnd) > 0.1) {
+                vh = norm(vh);
+                nEnd = norm(nEnd);
+                turnDeg = std::atan2(dot(vh, right0), dot(vh, nose0)) / DEG;
+                noseTurnDeg = std::atan2(dot(nEnd, right0), dot(nEnd, nose0)) / DEG;
+            }
+            std::fprintf(T.log, "air: bank-turn %-24s (SAS %s): maxBank %5.1f deg, trackTurn %5.1f deg, noseTurn %5.1f deg, sp %.1f, alt %.0f m, dest=%d (%s) -> %s\n",
+                         "Albatross Shuttle glide", sasOn ? "ON " : "OFF", maxBank, turnDeg, noseTurnDeg, spEnd, len(tv->r) - tw.U.bodies[earth].radius,
+                         (int)tv->destroyed, tv->fate.c_str(),
+                         (!tv->destroyed && maxBank > 20.0 && turnDeg > 18.0 && noseTurnDeg > 15.0) ? "ok" : "FAIL");
+        };
+        testShuttleGlideBank(true);
+        testShuttleGlideBank(false);
         // ---- airliner runway takeoff roll diagnostic (must NOT pitch up uncontrollably / tailstrike with neutral stick)
         auto testAirlinerTakeoff = [&](const char* craftName) {
             World tw;

@@ -1979,34 +1979,40 @@ static void rotStep(World& W, Vessel& v, double h, const Vec3d& tauExt, const Ve
     // an aeroplane: the pilot moves the control surfaces themselves (stick and pedals), nothing else turns it
     // (a rotorcraft flies on its rotor's cyclic; its fins only help)
     bool planeSurf = v.isAircraft && !v.rotorcraft && v.hasWheels && len2(v.ctrlAuth) > 0;
+    // winged atmospheric flight (aircraft, or a gliding / unpowered winged spacecraft such as a Space Shuttle):
+    // Stability SAS acts as a coordinated-turn / sideslip damper instead of locking inertial rates to zero.
+    bool coordTurn = planeSurf || (v.lifting && !v.rotorcraft && len2(v.ctrlAuth) > 0 && !thrustPossible(W, v));
     double Ix = std::max(I.m[0][0], 1e-6), Iy = std::max(I.m[1][1], 1e-6), Iz = std::max(I.m[2][2], 1e-6);
     Vec3d amax{authAll.x / Ix, authAll.y / Iy, authAll.z / Iz};
     const double am[3] = {amax.x, amax.y, amax.z};
     bool sasOn = control && v.sas != SAS::Off;
     double wd[3] = {0, 0, 0};
     if (control) sasRollTrack(v, man[2]);
-    if (sasOn && v.sas == SAS::Stability && planeSurf && !v.landed && !v.rolling && v.tDynP > 40 && len2(v.r) > 1) {
-        // Airborne fixed-wing aircraft with Stability SAS (fly-by-wire / coordinated-turn damper):
+    if (sasOn && v.sas == SAS::Stability && coordTurn && !v.landed && !v.rolling && v.tDynP > 40 && len2(v.r) > 1) {
+        // Airborne fixed-wing aircraft or gliding winged spacecraft with Stability SAS (fly-by-wire / coordinated-turn damper):
         // instead of locking inertial rates to zero (which fights banking turns), command the kinematic
-        // coordinated-turn pitch & yaw rates for the current bank angle and damp sideslip to zero.
+        // coordinated-turn rates for the current bank angle and damp sideslip to zero.
         Vec3d va = W.surfaceVel(v);
         double V = len(va);
         if (V > 12.0) {
             const Body& b = W.U.bodies[v.ref];
-            double g = b.GM / len2(v.r);
-            Vec3d upW = norm(v.r);
+            double rMag = len(v.r);
+            double g = std::max(0.0, b.GM / (rMag * rMag) - V * V / rMag);
+            Vec3d upW = v.r / rMag;
             Vec3d uB = v.q.conj().rotate(upW);
             Vec3d vaB = v.q.conj().rotate(va);
             double horizW = clampd((0.92 - std::fabs(uB.z)) / 0.25, 0.0, 1.0);
+            double uprightW = clampd((uB.y + 0.15) / 0.30, 0.0, 1.0);
             double bank = std::atan2(uB.x, uB.y); // >0: right bank (+X left wing up)
             double bankEff = clampd(bank, -65.0 * DEG, 65.0 * DEG);
-            double omegaTurn = (g * std::tan(bankEff) / V) * horizW;
+            double omegaTurn = (g * std::tan(bankEff) / V) * horizW * uprightW;
             double alpha = std::atan2(-vaB.y, std::max(1.0, vaB.z));
             double beta = std::atan2(vaB.x, std::max(1.0, vaB.z));
-            double stallGuard = clampd((13.0 * DEG - alpha) / (4.0 * DEG), 0.0, 1.0);
-            wd[0] = -omegaTurn * uB.x * stallGuard;                                      // pitch-up rate for level banked turn
+            double stallLim = v.tailless ? 22.0 * DEG : 13.0 * DEG;
+            double stallGuard = clampd((stallLim - alpha) / (4.0 * DEG), 0.0, 1.0);
+            wd[0] = -omegaTurn * uB.x * stallGuard;                                      // pitch-up rate for banked turn
             wd[1] = -omegaTurn * uB.y + clampd(2.0 * beta, -25.0 * DEG, 25.0 * DEG);     // coordinated turn yaw + sideslip damper
-            wd[2] = 0.0;                                                                  // hold current bank angle
+            wd[2] = -omegaTurn * uB.z;                                                    // preserve bank angle even during steep glide/climb
         }
     }
     if (sasOn && v.sas != SAS::Stability) {
@@ -2894,7 +2900,8 @@ void World::recordHistory(bool force) {
     // (recording the wreck made the first press land on another wreck state)
     if (const Vessel* a = activeVessel(); a && a->destroyed && !force) return;
     while (!history.empty() && history.back().t > t + 1e-6) history.pop_back(); // time went back (rewind / load)
-    if (!force && !history.empty() && (t - history.back().t < 2.0 || realTime - historyReal < 0.25)) return;
+    bool gapAt1x = !history.empty() && warpIndex == 0 && (t - history.back().t >= 10.0);
+    if (!force && !gapAt1x && !history.empty() && (t - history.back().t < 2.0 || realTime - historyReal < 0.25)) return;
     WorldSnapshot s;
     s.t = t;
     s.vessels = vessels;
@@ -2906,15 +2913,14 @@ void World::recordHistory(bool force) {
     s.dockHoldUntil = dockHoldUntil;
     history.push_back(std::move(s));
     historyReal = realTime;
-    // keep 10 minutes of game time (always at least the launch state), a bounded count and at most
-    // ~256 MB (a very large craft is several MB per state)
-    while (history.size() > 2 && history[1].t < t - 600.0) history.pop_front();
+    // keep up to 10 minutes of game time, bounded by count and historyBudgetBytes
+    while (history.size() > 1 && history.front().t < t - 600.0) history.pop_front();
     size_t per = sizeof(WorldSnapshot);
     for (const auto& v : vessels)
         per += sizeof(Vessel) + v.comps.size() * (sizeof(Component) + sizeof(CompPhys) + 2 * sizeof(double) + sizeof(float)) +
                (v.shown.size() + v.stowedGeom.size()) * sizeof(Component) + v.rcsNoz.size() * (sizeof(RcsNozzle) + sizeof(float));
-    size_t maxCount = std::clamp<size_t>((256u << 20) / std::max<size_t>(per, 1), 3, 400);
-    while (history.size() > maxCount) history.erase(history.begin() + 1);
+    size_t maxCount = std::clamp<size_t>(historyBudgetBytes / std::max<size_t>(per, 1), 3, 400);
+    while (history.size() > maxCount) history.pop_front();
 }
 
 double World::rewindReach() const { return history.empty() ? 0 : std::max(0.0, t - history.front().t); }
@@ -2922,12 +2928,31 @@ double World::rewindReach() const { return history.empty() ? 0 : std::max(0.0, t
 
 bool World::rewind(double seconds) {
     if (history.empty()) return false;
-    double base = t;
-    if (const Vessel* a = activeVessel(); a && a->destroyed) base = std::min(t, history.back().t); // the last state before the loss
+    const Vessel* a = activeVessel();
+    bool lost = a && a->destroyed;
+    double base = lost ? std::min(t, history.back().t) : t; // after a loss, measure from the last state before the loss
     double target = base - seconds;
-    size_t pick = 0; // the newest snapshot not later than the target (the oldest if none is)
-    for (size_t i = 0; i < history.size(); i++)
-        if (history[i].t <= target + 1e-6) pick = i;
+    // Pick the snapshot closest to `target` among those strictly earlier than `base`
+    // (avoiding leaping across huge time-warp / jump / trim gaps into hours-old states).
+    int before = -1, after = -1;
+    for (int i = 0; i < (int)history.size(); i++) {
+        double ht = history[i].t;
+        if (ht > base - 0.5 && !(lost && i == 0 && t - ht >= 0.5)) continue;
+        if (ht <= target + 1e-6) before = i;
+        else if (after < 0) after = i;
+    }
+    int pick = -1;
+    if (before >= 0 && after >= 0) {
+        double errBefore = target - history[before].t;
+        double errAfter = history[after].t - target;
+        pick = (errAfter < errBefore) ? after : before;
+    } else if (before >= 0) {
+        pick = before;
+    } else if (after >= 0) {
+        pick = after;
+    } else {
+        return false;
+    }
     const WorldSnapshot& s = history[pick];
     double back = t - s.t;
     if (back < 0.5) return false;
@@ -3609,10 +3634,32 @@ void World::trimMemory(bool hard) {
     }
     toasts.shrink_to_fit();
     if (history.size() > 2) {
-        // hard: keep only the launch state and the newest; soft: drop every second state in between
+        // Preserve fine-grained recent history so "Back 30 s" stays accurate even under memory pressure.
+        // soft: keep the last 60 s intact, thin older states to >=10 s spacing, drop beyond 240 s.
+        // hard: keep the last 60 s thinned to >=6 s spacing (plus at most one anchor near 180 s).
+        double lastT = history.back().t;
         std::deque<WorldSnapshot> kept;
-        for (size_t i = 0; i < history.size(); i++)
-            if (i == 0 || i + 1 == history.size() || (!hard && i % 2 == 0)) kept.push_back(std::move(history[i]));
+        double prevT = -1e30;
+        bool keptMid = false;
+        for (size_t i = 0; i < history.size(); i++) {
+            double ht = history[i].t;
+            double age = lastT - ht;
+            bool isLast = (i + 1 == history.size());
+            bool keep = false;
+            if (isLast) {
+                keep = true;
+            } else if (!hard) {
+                if (age <= 60.0) keep = true;
+                else if (age <= 240.0 && ht - prevT >= 10.0) keep = true;
+            } else {
+                if (age <= 60.0 && (kept.empty() || ht - prevT >= 6.0)) keep = true;
+                else if (!keptMid && age > 150.0 && age <= 210.0) { keep = true; keptMid = true; }
+            }
+            if (keep) {
+                prevT = ht;
+                kept.push_back(std::move(history[i]));
+            }
+        }
         history = std::move(kept);
     }
 }
@@ -5474,6 +5521,7 @@ bool World::deserialize(const std::string& text) {
     w.warpIndex = 0;
     w.refreshStates();
     w.missionLog = std::move(missionLog); // the mission log belongs to the session, not to the save
+    w.historyBudgetBytes = historyBudgetBytes;
     *this = std::move(w);
     mission::invalidate();
     navg::invalidate();

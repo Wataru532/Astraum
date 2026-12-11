@@ -201,10 +201,11 @@ std::shared_ptr<AeroTable> buildAeroTable(const std::vector<Component>& comps);
 uint64_t geometryKey(const std::vector<Component>& comps); // a hash of the shapes and their placement
 // the aero tables kept for reuse at most [bytes] (rebuild cost ~1 s per large craft)
 constexpr size_t AERO_CACHE_BUDGET = (size_t)768 * 1024 * 1024;
-// Same, but reuses a table built earlier for identical geometry (LRU cache bounded by AERO_CACHE_BUDGET).
+// Same, but reuses a table built earlier for identical geometry (LRU cache bounded by aeroCacheBudget()).
 std::shared_ptr<AeroTable> aeroTableCached(const std::vector<Component>& comps);
 size_t aeroTableBytes(const AeroTable& t);
 size_t aeroCacheBytes();
+void setAeroCacheBudget(size_t bytes);
 void trimAeroCache(size_t keepBytes); // drop least recently used tables until the cache holds <= keepBytes
 // Lifting-surface model (Helmbold subsonic, Ackeret + tip loss supersonic, stall to a flat plate).
 // vAir: velocity of the wing centre relative to the air (craft axes). Returns the force (craft axes).
