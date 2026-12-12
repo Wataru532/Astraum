@@ -2424,7 +2424,31 @@ bool uiTestStep(App& app) {
     if (f == 242) shot("88_menu_ja.png");
     if (f == 243) { app.lang = i18n::DE; ui::setLanguage(i18n::DE); }
     if (f == 246) shot("88_menu_de.png");
+    // Japanese names rendered in English and German modes (auto-loaded CJK glyphs, no '?' fallback)
     if (f == 247) {
+        W.newGame(Settings{});
+        W.mapName = "月面探査テスト①";
+        app.mapPath = "dummy.sfs";
+        app.gameStarted = true;
+        Craft c = craftFromDesign(builtinTemplates()[0]);
+        c.name = "はやぶさ探査機（試験1号）";
+        W.launch(c);
+        app.screen = Screen::Menu;
+        app.lang = i18n::EN;
+        ui::setLanguage(i18n::EN);
+    }
+    if (f == 251) shot("89_ja_menu_en.png");
+    if (f == 252) { app.screen = Screen::Flight; flightOnEnter(app); }
+    if (f == 256) shot("89_ja_flight_en.png");
+    if (f == 257) { app.lang = i18n::DE; ui::setLanguage(i18n::DE); }
+    if (f == 261) {
+        shot("89_ja_flight_de.png");
+        // Verify CJK glyphs are wider than '?' fallback in merged Latin+CJK font
+        float wJa = ui::measureRaw("はやぶさ探査機（試験1号）", 15).x;
+        float wQ = ui::measureRaw("?????????????", 15).x;
+        check(wJa > wQ * 1.3f, "Japanese name in EN/DE uses CJK glyphs (not '?'): wJa=" + std::to_string((int)wJa) + " vs wQ=" + std::to_string((int)wQ));
+    }
+    if (f == 262) {
         std::fprintf(T.log, "uitest: %s (%d failed)\n", bad ? "FAIL" : "all ok", bad);
         return false;
     }

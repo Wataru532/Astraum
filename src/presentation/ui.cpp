@@ -147,12 +147,12 @@ bool ttcToTtf(const unsigned char* d, size_t n, std::vector<unsigned char>& out)
     return true;
 }
 
-// (hhea ascender - descender) / unitsPerEm of the first face in a TTF/OTF/TTC file; 0 on failure
-float fontLineRatio(const std::string& path) {
+// (hhea ascender - descender) / unitsPerEm and ascender / (ascender - descender) of the first face in a TTF/OTF/TTC file
+bool fontMetrics(const std::string& path, float& lineRatio, float& ascRatio) {
     int n = 0;
     unsigned char* d = LoadFileData(path.c_str(), &n);
-    if (!d) return 0;
-    float ratio = 0;
+    if (!d) return false;
+    float lr = 0, ar = 0.8f;
     size_t N = (size_t)n;
     auto u16 = [&](size_t o) -> uint32_t { return o + 2 <= N ? (uint32_t)d[o] << 8 | d[o + 1] : 0; };
     auto u32 = [&](size_t o) -> uint32_t { return o + 4 <= N ? (uint32_t)d[o] << 24 | (uint32_t)d[o + 1] << 16 | (uint32_t)d[o + 2] << 8 | d[o + 3] : 0; };
@@ -168,10 +168,23 @@ float fontLineRatio(const std::string& path) {
     if (head && hhea && head + 20 <= N && hhea + 8 <= N) {
         float upem = (float)u16(head + 18);
         float asc = (float)(int16_t)u16(hhea + 4), desc = (float)(int16_t)u16(hhea + 6);
-        if (upem > 0 && asc - desc > 0) ratio = (asc - desc) / upem;
+        if (upem > 0 && asc - desc > 0) {
+            lr = (asc - desc) / upem;
+            ar = asc / (asc - desc);
+        }
     }
     UnloadFileData(d);
-    return (ratio > 0.8f && ratio < 2.0f) ? ratio : 0;
+    if (lr > 0.8f && lr < 2.0f) {
+        lineRatio = lr;
+        ascRatio = std::clamp(ar, 0.5f, 1.0f);
+        return true;
+    }
+    return false;
+}
+
+float fontLineRatio(const std::string& path) {
+    float lr = 0, ar = 0;
+    return fontMetrics(path, lr, ar) ? lr : 0;
 }
 
 Font loadFont(const std::string& path, int size, std::vector<int> cps) {
@@ -208,16 +221,22 @@ GlyphInfo* fontGlyphs(const std::string& path, int size, std::vector<int>& cps) 
 }
 
 // a Latin font with the CJK characters taken from a Japanese font (player-typed names shown in English or
-// German): one atlas, as raylib draws a string with a single font
+// German): one atlas, as raylib draws a string with a single font. Matches em-size and baseline.
 Font loadMerged(const std::string& path, const std::string& cjkPath, int size, std::vector<int> cps, std::vector<int> cjk) {
     Font f{};
+    float latLR = 1.33f, latAR = 0.81f, cjkLR = 1.0f, cjkAR = 0.88f;
+    fontMetrics(path, latLR, latAR);
+    fontMetrics(cjkPath, cjkLR, cjkAR);
+    int cjkSize = std::max(8, (int)std::lround((float)size * cjkLR / latLR));
+    int dy = (int)std::lround((float)size * latAR - (float)cjkSize * cjkAR);
     GlyphInfo* a = fontGlyphs(path, size, cps);
-    GlyphInfo* b = a ? fontGlyphs(cjkPath, size, cjk) : nullptr;
+    GlyphInfo* b = a ? fontGlyphs(cjkPath, cjkSize, cjk) : nullptr;
     if (!a || !b) {
         if (a) UnloadFontData(a, (int)cps.size());
         if (b) UnloadFontData(b, (int)cjk.size());
         return loadFont(path, size, cps);
     }
+    for (size_t i = 0; i < cjk.size(); i++) b[i].offsetY += dy;
     int count = (int)(cps.size() + cjk.size());
     GlyphInfo* all = (GlyphInfo*)MemAlloc(count * sizeof(GlyphInfo));
     std::memcpy(all, a, cps.size() * sizeof(GlyphInfo));
@@ -283,10 +302,10 @@ void setLanguage(int lang) {
     }
     if (reg.empty() || bold.empty()) return;
     auto cps = i18n::codepoints(lang);
-    // characters the player typed (map names): added on demand, the atlas is rebuilt with them
-    for (int c : g_extraCps)
-        if (!std::binary_search(cps.begin(), cps.end(), c)) cps.push_back(c);
+    // characters outside the interface language (player-typed Japanese/CJK map, vessel, base, design names)
+    cps.insert(cps.end(), g_extraCps.begin(), g_extraCps.end());
     std::sort(cps.begin(), cps.end());
+    cps.erase(std::unique(cps.begin(), cps.end()), cps.end());
     g_haveCps.assign(cps.begin(), cps.end());
     float lr = fontLineRatio(reg);
     g_lineRatio = lr > 0 ? lr : 1.25f;
@@ -296,12 +315,16 @@ void setLanguage(int lang) {
     atlasLarge = std::clamp((int)std::lround(34 * k), 28, 112);
     g_fontPx = k;
     g_lang = lang;
-    // English / German with Japanese characters typed by the player: those come from a Japanese font
+    // English / German with Japanese/CJK characters (names of maps, vessels, bases, designs, parts):
+    // load those glyphs from a Japanese font merged into the Latin atlas
     std::vector<int> cjk;
     std::string cjkR, cjkB;
     if (lang != i18n::JA) {
+        auto isCjkExtra = [](int c) {
+            return c >= 0x2E80 || c == 0x203B || (c >= 0x2100 && c <= 0x27FF);
+        };
         std::vector<int> latin;
-        for (int c : cps) (c >= 0x2E80 && g_extraCps.count(c) ? cjk : latin).push_back(c); // (only typed ones: no cost otherwise)
+        for (int c : cps) (isCjkExtra(c) && g_extraCps.count(c) ? cjk : latin).push_back(c);
         cjkR = firstExisting({"YuGothM.ttc", "meiryo.ttc", "BIZ-UDGothicR.ttc", "msgothic.ttc"});
         cjkB = firstExisting({"YuGothB.ttc", "meiryob.ttc", "BIZ-UDGothicB.ttc", "msgothic.ttc"});
         if (!cjk.empty() && !cjkR.empty() && !cjkB.empty()) cps = latin;
@@ -442,6 +465,7 @@ void textBrand(const std::string& s, float x, float y, float size, Color c) {
 
 float wrap(const std::string& src, float x, float y, float width, float size, Color c, float maxY) {
     std::string s = tr(src);
+    if (!g_haveCps.empty()) ensureGlyphs(s);
     // tokens: words separated by spaces, CJK characters are individual tokens
     std::vector<std::string> toks;
     std::string cur;
@@ -483,9 +507,13 @@ float wrap(const std::string& src, float x, float y, float width, float size, Co
 }
 
 void ensureGlyphs(const std::string& s) {
+    bool nonAscii = false;
+    for (unsigned char ch : s)
+        if (ch >= 0x80) { nonAscii = true; break; }
+    if (!nonAscii) return;
     for (size_t i = 0; i < s.size();) {
         int cp = nextCp(s, i);
-        if (cp < 32 || cp > 0x2FFFF) continue;
+        if (cp < 128 || cp > 0x2FFFF) continue;
         if (std::binary_search(g_haveCps.begin(), g_haveCps.end(), cp)) continue;
         if (g_extraCps.size() < 6000 && g_extraCps.insert(cp).second) g_glyphRebuild = true;
     }
@@ -560,11 +588,13 @@ void text(const std::string& s, float x, float y, float size, Color c, bool bold
     textRaw(tr(s), x, y, size, c, bold);
 }
 void textRaw(const std::string& s, float x, float y, float size, Color c, bool bold) {
+    if (!g_haveCps.empty()) ensureGlyphs(s);
     size *= g_scale * g_lineRatio;
     Font f = pick(size, bold);
     DrawTextEx(f, s.c_str(), {std::round(x), std::round(y)}, size, 0.0f, c);
 }
 Vector2 measureRaw(const std::string& s, float size, bool bold) {
+    if (!g_haveCps.empty()) ensureGlyphs(s);
     size *= g_scale * g_lineRatio;
     return MeasureTextEx(pick(size, bold), s.c_str(), size, 0.0f);
 }
